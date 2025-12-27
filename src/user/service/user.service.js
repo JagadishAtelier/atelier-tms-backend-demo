@@ -4,7 +4,6 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import { Op } from "sequelize";
-import Member from "../../gms/member/models/member.model.js";
 
 import nodemailer from "nodemailer";
 import { v4 as uuidv4 } from "uuid";
@@ -122,17 +121,9 @@ const userService = {
       throw err;
     }
 
-    // 2) fetch Member row for this user but only select id
-    const memberRow = await Member.findOne({
-      where: { email: user.email },
-      attributes: ["id"],
-      raw: true,
-    });
 
-    // 3) return merged result: include memberId (or null)
     return {
       ...user,
-      memberId: memberRow ? memberRow.id : null,
     };
   },
 

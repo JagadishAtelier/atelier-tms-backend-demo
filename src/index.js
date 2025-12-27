@@ -4,6 +4,7 @@ import morgan from "morgan";
 import helmet from "helmet";
 import responseHelper from "./middleware/responseHelper.js";
 import userRoutes from "./user/routes/index.js";
+import tmsRoutes from "./tms/index.js";
 
 const app = express();
 
@@ -50,6 +51,7 @@ app.get("/", (req, res) => {
 
 // API routes
 app.use("/api/v1", userRoutes);
+app.use("/api/v1", tmsRoutes);
 
 // 404
 app.use((req, res) => {
