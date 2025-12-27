@@ -1,0 +1,491 @@
+// src/services/attendance.service.js
+import { Op, UniqueConstraintError } from 'sequelize';
+import { v4 as uuidv4 } from 'uuid';
+import Attendance from '../models/attendance.model.js';
+import Employee from '../models/employee.model.js';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc.js';
+import timezone from 'dayjs/plugin/timezone.js';
+import '../models/index.js'; // ensure model associations/load
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
+const TZ = 'Asia/Kolkata';
+
+const pad = (n) => String(n).padStart(2, '0');
+function nowTimeKolkata() {
+    return dayjs().tz(TZ).format('HH:mm:ss');
+}
+function parseToDate(dateOnly /* 'YYYY-MM-DD' or Date */, timeLike) {
+    if (!timeLike) return null;
+    const isoGuess = /^\d{4}-\d{2}-\d{2}T/;
+    if (typeof timeLike === 'string' && isoGuess.test(timeLike)) {
+        const d = dayjs(timeLike).toDate();
+        if (!isNaN(d)) return d;
+    }
+    const dateStr =
+        typeof dateOnly === 'string'
+            ? dateOnly
+            : dateOnly instanceof Date
+                ? dayjs(dateOnly).format('YYYY-MM-DD')
+                : dayjs().format('YYYY-MM-DD');
+
+    const t = String(timeLike);
+    const parts = t.split(':');
+    const hh = pad(parseInt(parts[0] || '0', 10));
+    const mm = pad(parseInt(parts[1] || '0', 10));
+    const ss = pad(parseInt(parts[2] || '0', 10));
+    const local = `${dateStr}T${hh}:${mm}:${ss}`;
+    return dayjs.tz(local, TZ).toDate();
+}
+function formatTimeHHMMSS(d) {
+    if (!d) return null;
+    return dayjs(d).tz(TZ).format('HH:mm:ss');
+}
+function computeDurationAndSigns(checkTimes = [], dateStr) {
+    let totalMs = 0;
+    let earliest = null;
+    let latest = null;
+    for (const entry of checkTimes) {
+        if (!entry) continue;
+        const { check_in, check_out } = entry;
+        if (!check_in || !check_out) continue;
+        const inDate = parseToDate(dateStr, check_in);
+        let outDate = parseToDate(dateStr, check_out);
+        if (!inDate || !outDate) continue;
+        if (outDate.getTime() < inDate.getTime()) {
+            outDate = new Date(outDate.getTime() + 24 * 3600 * 1000);
+        }
+        const diff = outDate.getTime() - inDate.getTime();
+        if (diff > 0) totalMs += diff;
+        if (!earliest || inDate.getTime() < earliest.getTime()) earliest = inDate;
+        if (!latest || outDate.getTime() > latest.getTime()) latest = outDate;
+    }
+    const durationHours = Math.round((totalMs / (1000 * 60 * 60)) * 100) / 100;
+    return {
+        duration_hours: durationHours,
+        sign_in: earliest ? formatTimeHHMMSS(earliest) : null,
+        sign_out: latest ? formatTimeHHMMSS(latest) : null,
+    };
+}
+function findLastOpenIndex(checkTimes = []) {
+    for (let i = checkTimes.length - 1; i >= 0; i--) {
+        const e = checkTimes[i];
+        if (e && e.check_in && !e.check_out) return i;
+    }
+    return -1;
+}
+
+const attendanceService = {
+    async create(data, user) {
+        const sequelize = Attendance.sequelize || null;
+        const transaction = sequelize ? await sequelize.transaction() : null;
+
+        try {
+            const required = ['employee_id', 'date'];
+            for (const f of required) {
+                if (!data[f]) throw new Error(`${f} is required`);
+            }
+
+            const emp = await Employee.findByPk(data.employee_id, { transaction });
+            if (!emp) throw new Error('Employee not found');
+
+            const where = { employee_id: data.employee_id, date: data.date };
+
+            // findOrCreate to avoid duplicates
+            let existing;
+            try {
+                const defaults = {
+                    id: uuidv4(),
+                    employee_id: data.employee_id,
+                    date: data.date,
+                    check_time: [], // model setter will stringify when needed
+                    duration_hours: 0,
+                    is_active: typeof data.is_active === 'boolean' ? data.is_active : true,
+                    createdBy: user?.id || null,
+                };
+                const [row] = await Attendance.findOrCreate({
+                    where,
+                    defaults,
+                    transaction,
+                });
+                existing = row;
+            } catch (e) {
+                if (e instanceof UniqueConstraintError) {
+                    if (transaction) {
+                        try {
+                            await transaction.rollback();
+                        } catch (_) { }
+                    }
+                    existing = await Attendance.findOne({ where });
+                    if (!existing) throw e;
+                } else {
+                    throw e;
+                }
+            }
+
+            // use transaction for update stage
+            let updateTransaction = transaction;
+            if (!updateTransaction && sequelize) {
+                updateTransaction = await sequelize.transaction();
+            }
+
+            try {
+                const replaceChecks =
+                    data.replace_check_time === true && Array.isArray(data.check_time) && data.check_time.length > 0;
+
+                // build actions
+                const actions = [];
+                if (data.action) {
+                    const act = String(data.action).toLowerCase();
+                    const t = data.time || nowTimeKolkata();
+                    if (act === 'sign_in') actions.push({ type: 'sign_in', time: t });
+                    else if (act === 'check_in') actions.push({ type: 'in', time: t });
+                    else if (act === 'check_out') actions.push({ type: 'out', time: t });
+                    else if (act === 'sign_out') actions.push({ type: 'sign_out', time: t });
+                }
+                if (data.check_in && !data.check_out) actions.push({ type: 'in', time: data.check_in });
+                else if (data.check_out && !data.check_in) actions.push({ type: 'out', time: data.check_out });
+                else if (data.check_in && data.check_out)
+                    actions.push({ type: 'pair', check_in: data.check_in, check_out: data.check_out });
+
+                if (Array.isArray(data.check_time) && data.check_time.length) {
+                    for (const entry of data.check_time) {
+                        const hasIn = !!entry.check_in;
+                        const hasOut = !!entry.check_out;
+                        if (hasIn && hasOut) actions.push({ type: 'pair', check_in: entry.check_in, check_out: entry.check_out });
+                        else if (hasIn && !hasOut) actions.push({ type: 'in', time: entry.check_in });
+                        else if (!hasIn && hasOut) actions.push({ type: 'out', time: entry.check_out });
+                    }
+                }
+
+                if (actions.length === 0) {
+                    if (updateTransaction) await updateTransaction.commit();
+                    const fresh = await Attendance.findByPk(existing.id, {
+                        include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone'] }],
+                    });
+                    return fresh;
+                }
+
+                // existing.check_time is normalized by model getter -> ALWAYS array
+                let existingChecks = replaceChecks ? [] : Array.isArray(existing.check_time) ? [...existing.check_time] : [];
+
+                let explicitSignIn = null;
+                let explicitSignOut = null;
+
+                for (const act of actions) {
+                    if (act.type === 'pair') {
+                        const openIdx = findLastOpenIndex(existingChecks);
+                        const hasIn = !!act.check_in;
+                        const hasOut = !!act.check_out;
+
+                        if (openIdx !== -1 && hasOut && !hasIn) {
+                            existingChecks[openIdx].check_out = act.check_out;
+                        } else if (openIdx !== -1 && hasOut && hasIn) {
+                            existingChecks[openIdx].check_out = act.check_out;
+                            try {
+                                const closedIn = parseToDate(existing.date, existingChecks[openIdx].check_in);
+                                const newIn = parseToDate(existing.date, act.check_in);
+                                if (!closedIn || !newIn || newIn.getTime() > closedIn.getTime()) {
+                                    existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
+                                }
+                            } catch (e) {
+                                existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
+                            }
+                        } else {
+                            existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
+                        }
+                    } else if (act.type === 'in') {
+                        const openIdx = findLastOpenIndex(existingChecks);
+                        if (openIdx !== -1) throw new Error('You already checked in. Please check out before checking in again.');
+                        existingChecks.push({ check_in: act.time });
+                    } else if (act.type === 'out') {
+                        let openIdx = findLastOpenIndex(existingChecks);
+                        if (openIdx === -1) {
+                            const hasOrphanSignIn = existing.sign_in && !existing.sign_out;
+                            if (hasOrphanSignIn) {
+                                existingChecks.push({ check_in: existing.sign_in });
+                                openIdx = existingChecks.length - 1;
+                            }
+                        }
+                        if (openIdx === -1) throw new Error('No open check-in found. Please check in before checking out.');
+                        existingChecks[openIdx].check_out = act.time;
+                    } else if (act.type === 'sign_in') {
+                        const openIdx = findLastOpenIndex(existingChecks);
+                        if (openIdx !== -1) {
+                            throw new Error('You already checked in. Please sign out first.');
+                        }
+
+                        // NEW SESSION START
+                        explicitSignIn = act.time;
+                        explicitSignOut = null;
+                        existingChecks.push({ check_in: act.time });
+                    } else if (act.type === 'sign_out') {
+                        if (!existing.sign_in && !explicitSignIn) throw new Error('Cannot sign out without signing in first.');
+                        let openIdx = findLastOpenIndex(existingChecks);
+                        if (openIdx === -1) {
+                            const hasOrphanSignIn = (existing.sign_in || explicitSignIn) && !existing.sign_out;
+                            if (hasOrphanSignIn) {
+                                existingChecks.push({ check_in: existing.sign_in || explicitSignIn });
+                                openIdx = existingChecks.length - 1;
+                            }
+                        }
+                        if (openIdx !== -1) existingChecks[openIdx].check_out = act.time;
+                        explicitSignOut = act.time;
+                    }
+                }
+
+                // dedupe
+                const deduped = [];
+                const seen = new Set();
+                for (const e of existingChecks) {
+                    const key = `${e.check_in || ''}__${e.check_out || ''}`;
+                    if (!seen.has(key)) {
+                        deduped.push(e);
+                        seen.add(key);
+                    }
+                }
+
+                const calc = computeDurationAndSigns(deduped, existing.date);
+
+                // pass array to model setter. Model will stringify for LONGTEXT DB.
+                const updatePayload = {
+                    check_time: deduped.length ? deduped : null,
+                    duration_hours: calc.duration_hours,
+                    sign_in: explicitSignIn ?? existing.sign_in ?? null,
+                    sign_out: explicitSignOut ?? null,
+
+                    updatedBy: user?.id || null,
+                };
+
+                await existing.update(updatePayload, updateTransaction ? { transaction: updateTransaction } : undefined);
+
+                if (updateTransaction) await updateTransaction.commit();
+
+                const fresh = await Attendance.findByPk(existing.id, {
+                    include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone'] }],
+                });
+
+                return fresh;
+            } catch (innerErr) {
+                if (updateTransaction) {
+                    try {
+                        await updateTransaction.rollback();
+                    } catch (rbErr) {
+                        console.error('rollback failed:', rbErr);
+                    }
+                }
+                throw innerErr;
+            }
+        } catch (err) {
+            console.error('❌ Error creating/appending attendance:', err.message);
+            throw err;
+        }
+    },
+
+    /* other methods unchanged but they will now benefit from the model getter */
+    async getAll(options = {}) {
+        try {
+            const {
+                page = 1,
+                limit = 20,
+                employee_id,
+                from_date,
+                to_date,
+                is_active,
+                search,
+                sort_by = 'date',
+                sort_order = 'DESC',
+            } = options;
+
+            const where = {};
+            if (employee_id) where.employee_id = employee_id;
+            if (typeof is_active !== 'undefined') where.is_active = is_active;
+            if (from_date && to_date) {
+                where.date = { [Op.between]: [from_date, to_date] };
+            } else if (from_date) {
+                where.date = { [Op.gte]: from_date };
+            } else if (to_date) {
+                where.date = { [Op.lte]: to_date };
+            }
+
+            const offset = (page - 1) * limit;
+
+            const include = [
+                {
+                    model: Employee,
+                    as: 'employee',
+                    attributes: ['id', 'name', 'email', 'phone', 'position', 'department'],
+                },
+            ];
+
+            if (search) {
+                const { count, rows } = await Attendance.findAndCountAll({
+                    where,
+                    include: [
+                        {
+                            model: Employee,
+                            as: 'employee',
+                            where: {
+                                [Op.or]: [
+                                    { name: { [Op.like]: `%${search}%` } },
+                                    { email: { [Op.like]: `%${search}%` } },
+                                    { phone: { [Op.like]: `%${search}%` } },
+                                ],
+                            },
+                            attributes: ['id', 'name', 'email', 'phone', 'position', 'department'],
+                        },
+                    ],
+                    limit: Number(limit),
+                    offset,
+                    order: [[sort_by, sort_order]],
+                });
+                return {
+                    total: count,
+                    currentPage: page,
+                    totalPages: Math.ceil(count / limit),
+                    data: rows,
+                };
+            }
+
+            const { count, rows } = await Attendance.findAndCountAll({
+                where,
+                include,
+                limit: Number(limit),
+                offset,
+                order: [[sort_by, sort_order]],
+            });
+
+            return {
+                total: count,
+                currentPage: page,
+                totalPages: Math.ceil(count / limit),
+                data: rows,
+            };
+        } catch (err) {
+            console.error('❌ Error fetching attendances:', err.message);
+            throw err;
+        }
+    },
+
+    async getById(id) {
+        const att = await Attendance.findByPk(id, {
+            include: [
+                {
+                    as: 'employee',
+                    model: Employee,
+                    attributes: ['id', 'name', 'email', 'phone', 'position', 'department'],
+                },
+            ],
+        });
+        if (!att) throw new Error('Attendance not found');
+        return att;
+    },
+
+    async update(id, data, user) {
+        try {
+            const att = await Attendance.findByPk(id);
+            if (!att) throw new Error('Attendance not found');
+
+            const incomingChecks = Array.isArray(data.check_time) ? data.check_time : undefined;
+            const storedChecks = Array.isArray(att.check_time) ? [...att.check_time] : [];
+            const checkTimes = incomingChecks ? incomingChecks : storedChecks;
+            const dateStr = data.date || att.date;
+            const calc = computeDurationAndSigns(checkTimes, dateStr);
+
+            const updated = await att.update({
+                ...data,
+                check_time: checkTimes.length ? checkTimes : null,
+                duration_hours: calc.duration_hours,
+                sign_in: data.sign_in || att.sign_in,
+                sign_out: data.sign_out || att.sign_out,
+                updatedBy: user?.id || null,
+            });
+
+            return updated;
+        } catch (err) {
+            console.error('❌ Error updating attendance:', err.message);
+            throw err;
+        }
+    },
+
+    async delete(id, user, hardDelete = false) {
+        try {
+            const att = await Attendance.findByPk(id);
+            if (!att) throw new Error('Attendance not found');
+            if (hardDelete) {
+                await att.destroy({ force: true });
+                return { message: 'Attendance permanently deleted' };
+            }
+            await att.destroy();
+            return { message: 'Attendance deleted (soft)' };
+        } catch (err) {
+            console.error('❌ Error deleting attendance:', err.message);
+            throw err;
+        }
+    },
+
+    async restore(id, user) {
+        try {
+            const att = await Attendance.findOne({ where: { id }, paranoid: false });
+            if (!att) throw new Error('Attendance not found');
+            await att.restore();
+            return { message: 'Attendance restored successfully' };
+        } catch (err) {
+            console.error('❌ Error restoring attendance:', err.message);
+            throw err;
+        }
+    },
+
+    async getByEmployee(employeeId, options = {}) {
+        try {
+            const { page = 1, limit = 30, from_date, to_date } = options;
+            const where = { employee_id: employeeId };
+            if (from_date && to_date) where.date = { [Op.between]: [from_date, to_date] };
+            else if (from_date) where.date = { [Op.gte]: from_date };
+            else if (to_date) where.date = { [Op.lte]: to_date };
+
+            const offset = (page - 1) * limit;
+            const { count, rows } = await Attendance.findAndCountAll({
+                where,
+                limit: Number(limit),
+                offset,
+                order: [['date', 'DESC']],
+            });
+
+            return {
+                total: count,
+                currentPage: page,
+                totalPages: Math.ceil(count / limit),
+                data: rows,
+            };
+        } catch (err) {
+            console.error('❌ Error fetching employee attendances:', err.message);
+            throw err;
+        }
+    },
+
+    async getTodayEmployeeAttendance(employeeEmail) {
+        try {
+            const employeeId = await Employee.findOne({ where: { email: employeeEmail } });
+            const todayStr = dayjs().tz(TZ).format('YYYY-MM-DD');
+            const att = await Attendance.findOne({
+                where: { employee_id: employeeId.id, date: todayStr },
+                include: [
+                    {
+                        model: Employee,
+                        attributes: ['id', 'name', 'email', 'phone', 'position', 'department'],
+                        as: 'employee',
+                    },
+                ],
+            });
+            return att;
+        } catch (err) {
+            console.error('❌ Error fetching today\'s attendance:', err.message);
+            throw err;
+        }
+    },
+};
+
+export default attendanceService;
