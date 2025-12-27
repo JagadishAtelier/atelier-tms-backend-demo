@@ -1,0 +1,103 @@
+// src/modules/project/controller/project.controller.js
+import projectService from "../service/project.service.js";
+import parseZodSchema from "../../../utils/zodPharser.js";
+import {
+  createProjectSchema,
+  updateProjectSchema,
+} from "../dto/project.dto.js";
+
+const projectController = {
+  /**
+   * ✅ Create Project
+   */
+  async create(req, res) {
+    try {
+      const projectData = await parseZodSchema(
+        createProjectSchema,
+        req.body
+      );
+
+      // Add audit info
+      projectData.created_by = req.user?.id;
+      projectData.created_by_name = req.user?.username;
+      projectData.created_by_email = req.user?.email;
+
+      const project = await projectService.create(projectData, req.user);
+      return res.sendSuccess(project, "Project created successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to create project");
+    }
+  },
+
+  /**
+   * ✅ Get All Projects (filters & pagination)
+   */
+  async getAll(req, res) {
+    try {
+      const projects = await projectService.getAll(req.query);
+      return res.sendSuccess(projects, "Projects fetched successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to fetch projects");
+    }
+  },
+
+  /**
+   * ✅ Get Project by ID
+   */
+  async getById(req, res) {
+    try {
+      const { id } = req.params;
+      const project = await projectService.getById(id);
+      return res.sendSuccess(project, "Project fetched successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to fetch project");
+    }
+  },
+
+  /**
+   * ✅ Update Project
+   */
+  async update(req, res) {
+    try {
+      const { id } = req.params;
+      const data = await parseZodSchema(updateProjectSchema, req.body);
+
+      data.updated_by = req.user?.id;
+      data.updated_by_name = req.user?.username;
+      data.updated_by_email = req.user?.email;
+
+      const updatedProject = await projectService.update(id, data, req.user);
+      return res.sendSuccess(updatedProject, "Project updated successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to update project");
+    }
+  },
+
+  /**
+   * ✅ Soft Delete Project
+   */
+  async delete(req, res) {
+    try {
+      const { id } = req.params;
+      const result = await projectService.delete(id, req.user);
+      return res.sendSuccess(result, "Project deleted successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to delete project");
+    }
+  },
+
+  /**
+   * ✅ Restore Deleted Project
+   */
+  async restore(req, res) {
+    try {
+      const { id } = req.params;
+      const result = await projectService.restore(id, req.user);
+      return res.sendSuccess(result, "Project restored successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to restore project");
+    }
+  },
+};
+
+export default projectController;
