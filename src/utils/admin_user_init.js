@@ -12,10 +12,10 @@ export const initializeSuperAdmin = async () => {
     }
 
     const defaultSuperAdmin = {
-      username: 'Flex Culture',
-      email: 'flexculture001@gmail.com',
-      password: await hashPassword('Flexculture@123'), 
-      phone: '7904202265',
+      username: 'Admin',
+      email: 'admin@gmail.com',
+      password: await hashPassword('admin@123'), 
+      phone: '9876543210',
       role: 'Super Admin',                    
       is_active: true,
     };
