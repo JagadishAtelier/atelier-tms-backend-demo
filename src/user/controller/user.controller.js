@@ -137,7 +137,7 @@ const userController = {
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
-  },
+  },  
 
   async refreshAccessToken(req, res) {
     try {
