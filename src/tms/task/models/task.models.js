@@ -1,0 +1,84 @@
+import { sequelize } from "../../../db/index.js";
+import { DataTypes } from "sequelize";
+
+const Task = sequelize.define(
+  "task",
+  {
+    id: {
+      type: DataTypes.UUID,
+      defaultValue: DataTypes.UUIDV4,
+      primaryKey: true,
+    },
+
+    title: {
+      type: DataTypes.STRING(100),
+      allowNull: false,
+    },
+
+    description: DataTypes.TEXT,
+
+    due_date_and_time: DataTypes.DATE,
+    start_date: DataTypes.DATE,
+    end_date: DataTypes.DATE,
+
+    status: {
+      type: DataTypes.ENUM(
+        "Not Started",
+        "In Progress",
+        "Completed",
+        "On Hold",
+        "Cancelled"
+      ),
+    },
+
+    timetaken: DataTypes.TIME,
+
+    priority: {
+      type: DataTypes.ENUM("Low", "Medium", "High"),
+    },
+
+    project_id: {
+      type: DataTypes.UUID,
+      allowNull: false,
+      references: {
+        model: "project",
+        key: "id",
+      },
+    },
+
+    assigned_to: {
+      type: DataTypes.UUID,
+      allowNull: false,
+      references: {
+        model: "employees",
+        key: "id",
+      },
+    },
+
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true,
+    },
+
+    created_by: DataTypes.UUID,
+    updated_by: DataTypes.UUID,
+    deleted_by: DataTypes.UUID,
+
+    created_by_name: DataTypes.STRING,
+    updated_by_name: DataTypes.STRING,
+    deleted_by_name: DataTypes.STRING,
+
+    created_by_email: DataTypes.STRING,
+    updated_by_email: DataTypes.STRING,
+    deleted_by_email: DataTypes.STRING,
+  },
+  {
+    tableName: "task",
+    freezeTableName: true,
+    timestamps: true,
+    paranoid: true,
+  }
+);
+
+
+export default Task;
