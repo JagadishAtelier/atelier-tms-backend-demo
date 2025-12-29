@@ -247,10 +247,27 @@ const taskService = {
   /**
    * Get tasks by employee
    */
-  async getByEmployee(employee_id) {
+  async getByEmployee(employee_email) {
+    const employee = await Employee.findOne({
+      where: { email: employee_email },
+    })
+    if (!employee) throw new Error("Invalid employee");
+    const employee_id = employee.id;
     return Task.findAll({
       where: { assigned_to: employee_id },
       order: [["createdAt", "DESC"]],
+      include: [
+        {
+          model: Project,
+          as: "project",
+          attributes: ["id", "name", "status", "timetaken"],
+        },
+        {
+          model: Employee,
+          as: "assignee",
+          attributes: ["id", "name", "email"],
+        },
+      ],
     });
   },
 };

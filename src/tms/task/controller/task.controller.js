@@ -117,8 +117,8 @@ const taskController = {
    */
   async getByEmployee(req, res) {
     try {
-      const { employee_id } = req.params;
-      const tasks = await taskService.getByEmployee(employee_id);
+      const  employee_email = req.user?.email;
+      const tasks = await taskService.getByEmployee(employee_email);
       return res.sendSuccess(tasks, "Employee tasks fetched successfully");
     } catch (error) {
       return res.sendError(error.message || "Failed to fetch employee tasks");

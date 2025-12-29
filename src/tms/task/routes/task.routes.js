@@ -47,7 +47,7 @@ router.get(
  */
 router.put(
   "/task/:id",
-  verifyToken(["Admin", "Super Admin", "Project Lead"]),
+  verifyToken(["Admin", "Super Admin", "employee"]),
   validate(updateTaskSchema),
   taskController.update
 );
@@ -82,13 +82,10 @@ router.get(
   taskController.getByProject
 );
 
-/**
- * ✅ Get Tasks by Employee
- * Access: All authenticated users
- */
+
 router.get(
-  "/task/employee/:employee_id",
-  verifyToken(),
+  "/task/employee/me",
+  verifyToken(["employee"]),
   taskController.getByEmployee
 );
 
