@@ -47,6 +47,7 @@
 
 
 import userService from "../service/user.service.js";
+import Employee from "../../tms/employee/models/employee.model.js";
 import {
   registerSchema,
   userLoginSchema,
