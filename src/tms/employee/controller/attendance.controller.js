@@ -10,9 +10,15 @@ const attendanceController = {
   async create(req, res) {
     try {
       // validate input and normalize
+      const employeeEmail = req.user?.email || null;
+
+      const existingEmployee = await attendanceService.getEmployeeByEmail(employeeEmail);
+      console.log("Existing Employee:", existingEmployee);
+
       const data = await parseZodSchema(createAttendanceSchema, req.body);
 
       // Attach audit info
+      data.employee_id = existingEmployee.id || null;
       data.created_by = req.user?.id;
       data.created_by_name = req.user?.username;
       data.created_by_email = req.user?.email;

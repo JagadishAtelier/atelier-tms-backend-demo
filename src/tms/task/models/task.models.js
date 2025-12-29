@@ -16,6 +16,7 @@ const Task = sequelize.define(
     },
 
     description: DataTypes.TEXT,
+    notes: DataTypes.TEXT,
 
     due_date_and_time: DataTypes.DATE,
     start_date: DataTypes.DATE,

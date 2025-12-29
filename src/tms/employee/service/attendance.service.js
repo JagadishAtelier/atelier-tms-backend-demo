@@ -3,6 +3,7 @@ import { Op, UniqueConstraintError } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import Attendance from '../models/attendance.model.js';
 import Employee from '../models/employee.model.js';
+import Task from '../../task/models/task.models.js';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import timezone from 'dayjs/plugin/timezone.js';
@@ -103,7 +104,7 @@ const attendanceService = {
                     check_time: [], // model setter will stringify when needed
                     duration_hours: 0,
                     is_active: typeof data.is_active === 'boolean' ? data.is_active : true,
-                    createdBy: user?.id || null,
+                    created_by: user?.id || null, // changed to snake_case
                 };
                 const [row] = await Attendance.findOrCreate({
                     where,
@@ -159,6 +160,53 @@ const attendanceService = {
                         else if (!hasIn && hasOut) actions.push({ type: 'out', time: entry.check_out });
                     }
                 }
+
+                // ---- NEW: If a sign_out action is present, check for today's pending tasks ----
+                const isSignOutAttempt = actions.some((a) => a.type === 'sign_out');
+
+if (isSignOutAttempt) {
+    const dateStr = existing.date; // YYYY-MM-DD
+
+    const pendingTask = await Task.findOne({
+        attributes: ['id', 'title'], // 👈 include what you need
+        where: {
+            assigned_to: existing.employee_id,
+            [Op.and]: [
+                // DATE(due_date_and_time) = today
+                Attendance.sequelize.where(
+                    Attendance.sequelize.fn(
+                        'DATE',
+                        Attendance.sequelize.col('due_date_and_time')
+                    ),
+                    dateStr
+                ),
+                // notes is NULL or empty
+                {
+                    [Op.or]: [
+                        { notes: { [Op.is]: null } },
+                        { notes: '' },
+                    ],
+                },
+            ],
+        },
+        transaction: updateTransaction,
+    });
+
+    if (pendingTask) {
+        // Attach task id to error
+        const err = new Error(
+            `Your task due today is not completed. Pending Task ID: ${pendingTask.id}`
+        );
+        err.code = 'PENDING_TASK';
+        err.taskId = pendingTask.id;
+        err.taskTitle = pendingTask.title;
+        throw err;
+    }
+}
+
+
+
+                // ---- end new check ----
 
                 if (actions.length === 0) {
                     if (updateTransaction) await updateTransaction.commit();
@@ -256,7 +304,7 @@ const attendanceService = {
                     sign_in: explicitSignIn ?? existing.sign_in ?? null,
                     sign_out: explicitSignOut ?? null,
 
-                    updatedBy: user?.id || null,
+                    updated_by: user?.id || null, // changed to snake_case
                 };
 
                 await existing.update(updatePayload, updateTransaction ? { transaction: updateTransaction } : undefined);
@@ -400,7 +448,7 @@ const attendanceService = {
                 duration_hours: calc.duration_hours,
                 sign_in: data.sign_in || att.sign_in,
                 sign_out: data.sign_out || att.sign_out,
-                updatedBy: user?.id || null,
+                updated_by: user?.id || null,
             });
 
             return updated;
@@ -483,6 +531,16 @@ const attendanceService = {
             return att;
         } catch (err) {
             console.error('❌ Error fetching today\'s attendance:', err.message);
+            throw err;
+        }
+    },
+
+    async getEmployeeByEmail(employeeEmail) {
+        try {
+            const emp = await Employee.findOne({ where: { email: employeeEmail } });
+            return emp;
+        } catch (err) {
+            console.error('❌ Error fetching employee by email:', err.message);
             throw err;
         }
     },

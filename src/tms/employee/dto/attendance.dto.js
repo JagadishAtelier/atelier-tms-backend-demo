@@ -36,7 +36,7 @@ const checkTimeSchema = z.object({
  * CREATE ATTENDANCE
  */
 export const createAttendanceSchema = z.object({
-  employee_id: z.string().uuid(),
+  employee_id: z.string().uuid().optional(),
 
   date: z
     .preprocess((v) => toDateOnly(v), z.string())

@@ -23,6 +23,7 @@ export const createTaskSchema = z.object({
     .max(100, "Task title cannot exceed 100 characters"),
 
   description: z.string().optional(),
+  notes: z.string().optional(),
 
   due_date_and_time: z
     .preprocess(
@@ -78,6 +79,7 @@ export const updateTaskSchema = z.object({
   title: z.string().min(3).max(100).optional(),
 
   description: z.string().optional(),
+  notes: z.string().optional(),
 
   due_date_and_time: z
     .preprocess(
