@@ -7,6 +7,7 @@ import { Op } from "sequelize";
 
 import nodemailer from "nodemailer";
 import { v4 as uuidv4 } from "uuid";
+import Employee from "../../tms/employee/models/employee.model.js";
 
 dotenv.config();
 
@@ -34,7 +35,8 @@ transporter.verify((err) => {
 });
 
 const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "no-reply@example.com";
-const CLIENT_URL = process.env.CLIENT_URL || "https://your-client-app.example.com";
+const CLIENT_URL =
+  process.env.CLIENT_URL || "https://your-client-app.example.com";
 
 /**
  * In-memory OTP store:
@@ -121,15 +123,13 @@ const userService = {
       throw err;
     }
 
-
     return {
       ...user,
     };
   },
 
-  /**
-   * ✅ Login user (email or phone)
-   */
+  // login with email or phone
+
   async loginUser({ identifier, password }) {
     const user = await User.findOne({
       where: {
@@ -144,13 +144,24 @@ const userService = {
 
     if (!SECRET_KEY) throw new Error("JWT secret key missing in .env file");
 
-    // Create JWT token
+    // 🔍 If user is employee → find employee record
+    let employee = null;
+    if (user.role.toLowerCase() === "employee") {
+      employee = await Employee.findOne({
+        where: {
+          [Op.or]: [{ email: user.email }, { phone: user.phone }],
+        },
+      });
+    }
+
+    // Create token
     const token = jwt.sign(
       {
         id: user.id,
         email: user.email,
         username: user.username,
         role: user.role,
+        employee_id: employee?.id || null, // 🔥 embed into JWT also
       },
       SECRET_KEY,
       { expiresIn: "7d" }
@@ -158,13 +169,18 @@ const userService = {
 
     await user.update({ token });
 
-    // Strip password before sending response
     const { password: _, ...userWithoutPassword } = user.get({ plain: true });
 
     return {
       message: `${user.role} ${user.username} Login successful`,
-      user: userWithoutPassword,
       token,
+      user: {
+        ...userWithoutPassword,
+        employee_id: employee?.id || null, // ⬅ RETURN EMPLOYEE ID
+        department: employee?.department || null,
+        position: employee?.position || null,
+        employee_profile: employee || null, // full profile optional
+      },
     };
   },
 
@@ -302,7 +318,7 @@ const userService = {
     }
 
     // generate OTP and token
-    const otpPlain = (Math.floor(100000 + Math.random() * 900000)).toString();
+    const otpPlain = Math.floor(100000 + Math.random() * 900000).toString();
     const otp_token = uuidv4();
     const otp_hash = await bcrypt.hash(otpPlain, 10);
     const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
@@ -314,7 +330,7 @@ const userService = {
       otp_hash,
       expiresAt,
       isUsed: false,
-      createdAt
+      createdAt,
     });
 
     // compose email
@@ -356,7 +372,8 @@ const userService = {
    * ----------------------------
    */
   async resetPasswordWithOtp({ email, otp, otp_token, newPassword }) {
-    if (!email || !otp || !otp_token || !newPassword) throw new Error("Required fields missing");
+    if (!email || !otp || !otp_token || !newPassword)
+      throw new Error("Required fields missing");
 
     // cleanup old entries first
     cleanupExpiredOtps();
