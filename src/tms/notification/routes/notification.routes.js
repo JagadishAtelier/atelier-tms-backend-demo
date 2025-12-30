@@ -11,7 +11,9 @@ router.use(verifyToken());
 router.get("/push/public-key", notificationController.getPublicKey);
 router.post("/push/subscribe", notificationController.subscribe);
 router.post("/push/unsubscribe", notificationController.unsubscribe);
+router.get("/push/diagnostics", notificationController.getPushDiagnostics);
 router.post("/push/test", notificationController.testPushNotification);
+router.post("/push/test-employee", notificationController.testEmployeeNotification);
 
 // Notification management routes
 router.get("/", notificationController.getNotifications);

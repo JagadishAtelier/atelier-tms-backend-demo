@@ -101,6 +101,7 @@ const pushNotificationService = {
   async sendToUser(userId, payload) {
     try {
       const subscriptions = await this.getUserSubscriptions(userId);
+      console.log(`[PushService] Found ${subscriptions.length} active subscriptions for user ${userId}`);
 
       if (subscriptions.length === 0) {
         console.log(`⚠️ No active subscriptions for user ${userId}`);
@@ -110,15 +111,28 @@ const pushNotificationService = {
       const results = await Promise.allSettled(
         subscriptions.map(async (sub) => {
           try {
+            // Parse keys if they're stored as a string
+            let keys = sub.keys;
+            if (typeof keys === 'string') {
+              try {
+                keys = JSON.parse(keys);
+              } catch (e) {
+                console.error(`[PushService] Failed to parse keys for subscription ${sub.id}`);
+                throw new Error('Invalid subscription keys format');
+              }
+            }
+            
             const pushSubscription = {
               endpoint: sub.endpoint,
-              keys: sub.keys,
+              keys: keys,
             };
 
+            console.log(`[PushService] Sending to endpoint: ${sub.endpoint.substring(0, 50)}...`);
             await webPush.sendNotification(
               pushSubscription,
               JSON.stringify(payload)
             );
+            console.log(`[PushService] ✅ Successfully sent to sub ${sub.id}`);
 
             // Update last used
             await sub.update({ last_used_at: new Date() });
@@ -129,9 +143,13 @@ const pushNotificationService = {
               `❌ Failed to send to subscription ${sub.id}:`,
               error.message
             );
+            console.error(`   Status Code: ${error.statusCode || 'N/A'}`);
+            console.error(`   Endpoint: ${sub.endpoint.substring(0, 80)}...`);
+            console.error(`   Error Details:`, error.body || error.stack || 'No additional details');
 
             // If subscription is invalid (410 Gone), deactivate it
             if (error.statusCode === 410) {
+              console.log(`[PushService] Deactivating expired subscription ${sub.id}`);
               await sub.update({ is_active: false });
             }
 
@@ -184,9 +202,22 @@ const pushNotificationService = {
       const title = "New Task Assigned";
       const message = `You have been assigned a new task: "${task.title}" in project "${project.name}"`;
 
-      // Create notification record
+      console.log(`[NotifyTaskCreated] Looking up User for employee: ${assignee.email}`);
+      
+      // Find User by email to match Employee
+      const user = await User.findOne({ where: { email: assignee.email } });
+      if (!user) {
+          console.warn(`⚠️ No User found for employee ${assignee.email}, skipping notification`);
+          console.warn(`   Employee ID: ${assignee.id}, Employee Name: ${assignee.name}`);
+          return null;
+      }
+
+      console.log(`✅ Found User for employee ${assignee.email}:`);
+      console.log(`   User ID: ${user.id}, Role: ${user.role}, Active: ${user.is_active}`);
+
+      // Create notification record using User ID
       const notification = await Notification.create({
-        user_id: assignee.id,
+        user_id: user.id,
         user_email: assignee.email,
         type: "TASK_CREATED",
         title,
@@ -203,7 +234,9 @@ const pushNotificationService = {
         is_sent: false,
       });
 
-      // Send push notification
+      console.log(`✅ Created in-app notification ${notification.id} for User ${user.id} (${user.email})`);
+
+      // Send push notification using User ID
       const payload = {
         title,
         body: message,
@@ -228,7 +261,7 @@ const pushNotificationService = {
         ],
       };
 
-      const result = await this.sendToUser(assignee.id, payload);
+      const result = await this.sendToUser(user.id, payload);
 
       // Update notification as sent
       if (result.sent > 0) {
@@ -239,7 +272,7 @@ const pushNotificationService = {
       }
 
       console.log(
-        `📨 Task creation notification sent to ${assignee.email}:`,
+        `📨 Task creation notification sent to ${assignee.email} (User ${user.id}):`,
         result
       );
       return { notification, pushResult: result };
@@ -257,9 +290,16 @@ const pushNotificationService = {
       const title = "Task Status Updated";
       const message = `Task "${task.title}" status changed from "${oldStatus}" to "${newStatus}"`;
 
-      // Create notification record
+      // Find User by email to match Employee
+      const user = await User.findOne({ where: { email: assignee.email } });
+      if (!user) {
+          console.warn(`⚠️ No User found for employee ${assignee.email}, skipping notification`);
+          return null;
+      }
+
+      // Create notification record using User ID
       const notification = await Notification.create({
-        user_id: assignee.id,
+        user_id: user.id,
         user_email: assignee.email,
         type: "TASK_STATUS_UPDATED",
         title,
@@ -276,7 +316,7 @@ const pushNotificationService = {
         is_sent: false,
       });
 
-      // Send push notification
+      // Send push notification using User ID
       const payload = {
         title,
         body: message,
@@ -303,7 +343,7 @@ const pushNotificationService = {
         ],
       };
 
-      const result = await this.sendToUser(assignee.id, payload);
+      const result = await this.sendToUser(user.id, payload);
 
       // Update notification as sent
       if (result.sent > 0) {
@@ -314,7 +354,7 @@ const pushNotificationService = {
       }
 
       console.log(
-        `📨 Task status update notification sent to ${assignee.email}:`,
+        `📨 Task status update notification sent to ${assignee.email} (User ${user.id}):`,
         result
       );
       return { notification, pushResult: result };
