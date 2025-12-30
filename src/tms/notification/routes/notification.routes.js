@@ -1,7 +1,11 @@
 import express from "express";
 import notificationController from "../controller/notification.controller.js";
+import { verifyToken } from "../../../../middleware/auth.js";
 
 const router = express.Router();
+
+// Apply authentication to all notification routes
+router.use(verifyToken());
 
 // Push notification subscription routes
 router.get("/push/public-key", notificationController.getPublicKey);
