@@ -3,6 +3,7 @@ import Project from "../../project/models/project.models.js";
 import Employee from "../../employee/models/employee.model.js";
 import Attendance from "../../employee/models/attendance.model.js";
 import { Op } from "sequelize";
+import {sequelize} from "../../../db/index.js";
 
 const dashboardService = {
   /**
