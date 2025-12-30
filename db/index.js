@@ -15,7 +15,7 @@
 
 
 import { sequelize } from "../src/db/index.js";
-
+import taskModel from "../src/tms/task/models/task.models.js";
 async function syncDatabase() {
   try {
     await sequelize.sync({ alter: true });

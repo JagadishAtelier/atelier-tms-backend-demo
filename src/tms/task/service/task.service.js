@@ -1,16 +1,16 @@
-// src/services/task.service.js
 import { Op, fn, col } from "sequelize";
 import { v4 as uuidv4 } from "uuid";
 import Task from "../models/task.models.js";
 import Project from "../../project/models/project.models.js";
 import Employee from "../../employee/models/employee.model.js";
+import Tasktiming from "../models/tasktiming.models.js";
 import "../models/index.js";
 
 // mailer (shared transporter)
 import transporter, { VERIFIED_SENDER } from "../../../utils/mailer.js";
 
 /**
- * Utility: Recalculate Project timetaken
+ * Utility: Recalculate Project timetaken (keeps your existing function)
  */
 async function updateProjectTimeTaken(project_id) {
   try {
@@ -38,9 +38,42 @@ async function updateProjectTimeTaken(project_id) {
   }
 }
 
+/** Helpers for IST time and conversions */
+function getCurrentISTTimeString() {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const ist = new Date(utc + 5.5 * 60 * 60000);
+  // Return HH:MM:SS
+  return ist.toTimeString().split(" ")[0];
+}
+
+function parseTimeStrToISTDate(timeStr) {
+  // timeStr expected "HH:MM:SS"
+  const [hh, mm, ss] = (timeStr || "00:00:00").split(":").map((n) => parseInt(n, 10) || 0);
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const istNow = new Date(utc + 5.5 * 60 * 60000);
+  return new Date(istNow.getFullYear(), istNow.getMonth(), istNow.getDate(), hh, mm, ss);
+}
+
+function secondsToHHMMSS(totalSeconds) {
+  totalSeconds = Math.round(totalSeconds);
+  const hh = Math.floor(totalSeconds / 3600);
+  const mm = Math.floor((totalSeconds % 3600) / 60);
+  const ss = totalSeconds % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}`;
+}
+
+function hoursFloatToHHMMSS(hoursFloat) {
+  const totalSeconds = Math.round(hoursFloat * 3600);
+  return secondsToHHMMSS(totalSeconds);
+}
+
 const taskService = {
   /**
    * Create Task
+   * - Force status to "Not Started"
    */
   async create(data, user) {
     try {
@@ -58,13 +91,18 @@ const taskService = {
       const employeeEmail = employee.email;
       if (!employeeEmail) throw new Error("Employee email not found");
 
-      const task = await Task.create({
+      // Force status to "Not Started" on create
+      const payload = {
         id: uuidv4(),
         ...data,
+        status: "Not Started",
+        total_hours: 0,
         created_by: user?.id || null,
         created_by_name: user?.username || null,
         created_by_email: user?.email || null,
-      });
+      };
+
+      const task = await Task.create(payload);
 
       // 🔄 Update project timetaken
       await updateProjectTimeTaken(data.project_id);
@@ -98,7 +136,6 @@ const taskService = {
 
           console.log(`📨 Task assignment email sent to ${employeeEmail}`);
         } catch (mailErr) {
-          // log but don't fail the create flow
           console.error("❌ Failed to send task assignment email:", mailErr?.message || mailErr);
         }
       })();
@@ -197,6 +234,9 @@ const taskService = {
 
   /**
    * Update task
+   * - If status changes to "In Progress" -> create a Tasktiming start record (IST)
+   * - If status changes from "In Progress" -> close latest open Tasktiming (set end_time, compute duration_hours)
+   * - After timing changes, recalc task.total_hours and task.timetaken (HH:MM:SS)
    */
   async update(id, data, user) {
     const task = await Task.findByPk(id);
@@ -204,6 +244,7 @@ const taskService = {
 
     const oldProjectId = task.project_id;
     const oldAssignedTo = task.assigned_to;
+    const oldStatus = task.status;
 
     if (data.project_id && data.project_id !== task.project_id) {
       const project = await Project.findByPk(data.project_id);
@@ -215,6 +256,7 @@ const taskService = {
       if (!employee) throw new Error("Invalid employee");
     }
 
+    // Update main task fields
     await task.update({
       ...data,
       updated_by: user?.id || null,
@@ -222,10 +264,94 @@ const taskService = {
       updated_by_email: user?.email || null,
     });
 
-    // 🔄 Update timetaken for old & new project
-    await updateProjectTimeTaken(oldProjectId);
-    if (data.project_id && data.project_id !== oldProjectId) {
-      await updateProjectTimeTaken(data.project_id);
+    // Handle status transitions
+    const newStatus = data.status ?? task.status;
+
+    // 1) If status changed to "In Progress" (and previously wasn't in progress) -> create start timing
+    if (newStatus === "In Progress" && oldStatus !== "In Progress") {
+      try {
+        // avoid creating duplicate open timing for this task
+        const openTiming = await Tasktiming.findOne({
+          where: { task_id: id, end_time: null, is_active: true },
+        });
+
+        if (!openTiming) {
+          const start_time = getCurrentISTTimeString();
+          await Tasktiming.create({
+            id: uuidv4(),
+            task_id: id,
+            start_time,
+            end_time: null,
+            duration_hours: null,
+            is_active: true,
+          });
+          console.log(`⏱️ Created tasktiming start for task ${id} at ${start_time} (IST)`);
+        } else {
+          console.log(`⚠️ Open timing already exists for task ${id}, skipping create`);
+        }
+      } catch (err) {
+        console.error("❌ Failed to create tasktiming start:", err.message || err);
+      }
+    }
+
+    // 2) If previously "In Progress" and now changed to something else -> close open timing
+    if (oldStatus === "In Progress" && newStatus !== "In Progress") {
+      try {
+        const openTiming = await Tasktiming.findOne({
+          where: { task_id: id, end_time: null, is_active: true },
+          order: [["createdAt", "DESC"]],
+        });
+
+        if (openTiming) {
+          const end_time = getCurrentISTTimeString();
+          // compute duration in hours
+          const startDate = parseTimeStrToISTDate(openTiming.start_time);
+          const endDate = parseTimeStrToISTDate(end_time);
+
+          let diffMs = endDate - startDate;
+          // if negative (crossed midnight), add 24h
+          if (diffMs < 0) diffMs += 24 * 3600 * 1000;
+
+          const duration_hours = Math.round((diffMs / (1000 * 3600)) * 1000) / 1000; // 3dp
+
+          await openTiming.update({
+            end_time,
+            duration_hours,
+          });
+
+          console.log(`⏱️ Closed tasktiming ${openTiming.id} for task ${id} - duration ${duration_hours}h`);
+        } else {
+          console.warn(`⚠️ No open timing found to close for task ${id}`);
+        }
+      } catch (err) {
+        console.error("❌ Failed to close tasktiming:", err.message || err);
+      }
+    }
+
+    // Recalculate task.total_hours from tasktimings
+    try {
+      const timings = await Tasktiming.findAll({
+        where: { task_id: id, is_active: true },
+        attributes: ["duration_hours"],
+        raw: true,
+      });
+
+      const total = timings.reduce((sum, t) => sum + (Number(t.duration_hours) || 0), 0);
+
+      // update task.total_hours and timetaken (HH:MM:SS)
+      const timetakenStr = hoursFloatToHHMMSS(total);
+      await task.update({
+        total_hours: total,
+        timetaken: timetakenStr,
+      });
+
+      // If project changed or oldProject needs update, recalc project timetaken
+      await updateProjectTimeTaken(oldProjectId);
+      if (data.project_id && data.project_id !== oldProjectId) {
+        await updateProjectTimeTaken(data.project_id);
+      }
+    } catch (err) {
+      console.error("❌ Failed to recalc task total_hours:", err.message || err);
     }
 
     // If assignee changed, send notification to the new assignee

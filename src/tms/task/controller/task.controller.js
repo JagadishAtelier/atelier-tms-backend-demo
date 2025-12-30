@@ -1,4 +1,3 @@
-// src/modules/task/controller/task.controller.js
 import taskService from "../service/task.service.js";
 import parseZodSchema from "../../../utils/zodPharser.js";
 import {
@@ -9,13 +8,13 @@ import {
 const taskController = {
   /**
    * ✅ Create Task
+   * - Validate body
+   * - Attach audit info
+   * - Return the fully populated task (project + assignee)
    */
   async create(req, res) {
     try {
-      const taskData = await parseZodSchema(
-        createTaskSchema,
-        req.body
-      );
+      const taskData = await parseZodSchema(createTaskSchema, req.body);
 
       // Audit info
       taskData.created_by = req.user?.id;
@@ -23,7 +22,11 @@ const taskController = {
       taskData.created_by_email = req.user?.email;
 
       const task = await taskService.create(taskData, req.user);
-      return res.sendSuccess(task, "Task created successfully");
+
+      // Fetch full task (with includes) so frontend has fresh state (total_hours, timetaken, assignee, project)
+      const fullTask = await taskService.getById(task.id);
+
+      return res.sendSuccess(fullTask, "Task created successfully");
     } catch (error) {
       return res.sendError(error.message || "Failed to create task");
     }
@@ -56,6 +59,9 @@ const taskController = {
 
   /**
    * ✅ Update Task
+   * - Validate body
+   * - Attach audit info
+   * - Return the fully populated, up-to-date task so the client sees updated timings/total_hours
    */
   async update(req, res) {
     try {
@@ -66,7 +72,10 @@ const taskController = {
       data.updated_by_name = req.user?.username;
       data.updated_by_email = req.user?.email;
 
-      const updatedTask = await taskService.update(id, data, req.user);
+      await taskService.update(id, data, req.user);
+
+      // Return full task after update (includes recalculated totals and relations)
+      const updatedTask = await taskService.getById(id);
       return res.sendSuccess(updatedTask, "Task updated successfully");
     } catch (error) {
       return res.sendError(error.message || "Failed to update task");
@@ -117,7 +126,7 @@ const taskController = {
    */
   async getByEmployee(req, res) {
     try {
-      const  employee_email = req.user?.email;
+      const employee_email = req.user?.email;
       const tasks = await taskService.getByEmployee(employee_email);
       return res.sendSuccess(tasks, "Employee tasks fetched successfully");
     } catch (error) {

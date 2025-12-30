@@ -65,14 +65,7 @@ function countRecentOtpsForEmail(email, windowMs = 60 * 60 * 1000) {
 }
 
 const userService = {
-  /**
-   * ✅ Create a new user
-   */
-    /**
-   * ✅ Create a new user
-   * If role === 'employee' also create an Employee record (name, email, phone).
-   * Uses a transaction so both creations are atomic.
-   */
+  
   async createUser({ username, email, password, phone, role, created_by }) {
     // basic uniqueness check
     const exists = await User.findOne({ where: { email } });
@@ -80,8 +73,6 @@ const userService = {
 
     const hashed = await bcrypt.hash(password, 10);
 
-    // Use a transaction so we don't leave a dangling user or employee on failure.
-    // Assumes your model is registered with sequelize and exposes .sequelize
     const transaction = await User.sequelize.transaction();
     try {
       const user = await User.create(
@@ -98,21 +89,12 @@ const userService = {
 
       let employee = null;
       if (role && role.toLowerCase() === "employee") {
-        // Create employee row with mapping:
-        // Employee.name  <- username
-        // Employee.email <- email
-        // Employee.phone <- phone
-        //
-        // Optional: if your Employee model has a userId / user_id FK field,
-        // include it here (e.g. user_id: user.id). If not, omit it.
         const employeePayload = {
           name: username,
           email,
           phone,
         };
 
-        // if your employee table has a FK to user, uncomment the next line:
-        // employeePayload.user_id = user.id;
 
         employee = await Employee.create(employeePayload, { transaction });
       }

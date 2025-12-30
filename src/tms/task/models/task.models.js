@@ -21,7 +21,7 @@ const Task = sequelize.define(
     due_date_and_time: DataTypes.DATE,
     start_date: DataTypes.DATE,
     end_date: DataTypes.DATE,
-
+    total_hours: DataTypes.FLOAT,
     status: {
       type: DataTypes.ENUM(
         "Not Started",

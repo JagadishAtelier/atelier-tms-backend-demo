@@ -13,8 +13,17 @@ const taskPriorityEnum = z.enum(
   { required_error: "Task priority is required" }
 );
 
+// Helper for HH:MM:SS regex message reuse
+const timeHHMMSS = z
+  .string()
+  .regex(/^([0-1]\d|2[0-3]):([0-5]\d):([0-5]\d)$/, {
+    message: "Time must be in HH:mm:ss format",
+  });
+
 // ===============================
 // ✅ Create Task Schema
+// - default status: "Not Started"
+// - default total_hours: 0
 // ===============================
 export const createTaskSchema = z.object({
   title: z
@@ -26,36 +35,31 @@ export const createTaskSchema = z.object({
   notes: z.string().optional(),
 
   due_date_and_time: z
-    .preprocess(
-      (val) => (val ? new Date(val) : undefined),
-      z.date().optional()
-    )
+    .preprocess((val) => (val ? new Date(val) : undefined), z.date().optional())
     .optional(),
 
   start_date: z
-    .preprocess(
-      (val) => (val ? new Date(val) : undefined),
-      z.date().optional()
-    )
+    .preprocess((val) => (val ? new Date(val) : undefined), z.date().optional())
     .optional(),
 
   end_date: z
-    .preprocess(
-      (val) => (val ? new Date(val) : undefined),
-      z.date().optional()
-    )
+    .preprocess((val) => (val ? new Date(val) : undefined), z.date().optional())
     .optional(),
 
-  status: taskStatusEnum.optional(),
+  // default to "Not Started" on creation
+  status: taskStatusEnum.optional().default("Not Started"),
 
   priority: taskPriorityEnum.optional(),
 
-  timetaken: z
-    .string()
-    .regex(/^([0-1]\d|2[0-3]):([0-5]\d):([0-5]\d)$/, {
-      message: "Time must be in HH:mm:ss format",
-    })
-    .optional(),
+  // Keep timetaken as HH:mm:ss if provided (optional)
+  timetaken: timeHHMMSS.optional(),
+
+  // total_hours stored as decimal hours (e.g. 1.5 = 1 hour 30 minutes)
+  total_hours: z
+    .number({ invalid_type_error: "total_hours must be a number" })
+    .nonnegative()
+    .optional()
+    .default(0),
 
   project_id: z
     .string({ required_error: "Project ID is required" })
@@ -74,6 +78,8 @@ export const createTaskSchema = z.object({
 
 // ===============================
 // ✅ Update Task Schema
+// - allow status updates (including to "In Progress")
+// - allow updating total_hours and timetaken
 // ===============================
 export const updateTaskSchema = z.object({
   title: z.string().min(3).max(100).optional(),
@@ -82,35 +88,29 @@ export const updateTaskSchema = z.object({
   notes: z.string().optional(),
 
   due_date_and_time: z
-    .preprocess(
-      (val) => (val ? new Date(val) : undefined),
-      z.date().optional()
-    )
+    .preprocess((val) => (val ? new Date(val) : undefined), z.date().optional())
     .optional(),
 
   start_date: z
-    .preprocess(
-      (val) => (val ? new Date(val) : undefined),
-      z.date().optional()
-    )
+    .preprocess((val) => (val ? new Date(val) : undefined), z.date().optional())
     .optional(),
 
   end_date: z
-    .preprocess(
-      (val) => (val ? new Date(val) : undefined),
-      z.date().optional()
-    )
+    .preprocess((val) => (val ? new Date(val) : undefined), z.date().optional())
     .optional(),
 
+  // status can be changed to any allowed enum value
   status: taskStatusEnum.optional(),
 
   priority: taskPriorityEnum.optional(),
 
-  timetaken: z
-    .string()
-    .regex(/^([0-1]\d|2[0-3]):([0-5]\d):([0-5]\d)$/, {
-      message: "Time must be in HH:mm:ss format",
-    })
+  // timetaken remains HH:mm:ss if provided
+  timetaken: timeHHMMSS.optional(),
+
+  // total_hours update (decimal hours)
+  total_hours: z
+    .number({ invalid_type_error: "total_hours must be a number" })
+    .nonnegative()
     .optional(),
 
   project_id: z.string().uuid("Invalid project ID").optional(),
