@@ -8,9 +8,9 @@ import User from "../../../user/models/user.model.js";
 // and store them in your .env file
 const VAPID_PUBLIC_KEY =
   process.env.VAPID_PUBLIC_KEY ||
-  "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBJYIx-8Lqbz-Ug-Ug-U";
+  "BHg8NYo1OFKA6aIhLVWN5C_Wf7zZ1s8uLawkILwjXpbWoW1OwuT3X_Tsxqs8D3tnsUo3Ni2JPQJ2eJYgQKfX9s8";
 const VAPID_PRIVATE_KEY =
-  process.env.VAPID_PRIVATE_KEY || "UUxI4O8-FbRouAevSmBQ6o8dkNzvqUMQA6sW0SNqvUo";
+  process.env.VAPID_PRIVATE_KEY || "5_bnvhXBUXBWGXlBlsQZoLQKIJRNAg2k7mJaV-qnLXE";
 const VAPID_SUBJECT =
   process.env.VAPID_SUBJECT || "mailto:admin@taskmanagement.com";
 

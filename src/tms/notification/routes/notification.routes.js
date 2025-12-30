@@ -4,11 +4,11 @@ import { verifyToken } from "../../../middleware/auth.js";
 
 const router = express.Router();
 
-// Apply authentication to all notification routes
-router.use(verifyToken());
-
-// Push notification subscription routes
+// Public endpoint - no authentication required
 router.get("/push/public-key", notificationController.getPublicKey);
+
+// Apply authentication to all other notification routes
+router.use(verifyToken());
 router.post("/push/subscribe", notificationController.subscribe);
 router.post("/push/unsubscribe", notificationController.unsubscribe);
 router.get("/push/diagnostics", notificationController.getPushDiagnostics);
