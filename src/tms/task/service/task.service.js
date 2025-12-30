@@ -9,6 +9,9 @@ import "../models/index.js";
 // mailer (shared transporter)
 import transporter, { VERIFIED_SENDER } from "../../../utils/mailer.js";
 
+// push notification service
+import pushNotificationService from "../../notification/service/pushNotification.service.js";
+
 /**
  * Utility: Recalculate Project timetaken (keeps your existing function)
  */
@@ -140,6 +143,36 @@ const taskService = {
         }
       })();
       // --- end send email ---
+
+      // --- Send push notifications (non-blocking) ---
+      (async () => {
+        try {
+          // Notify assigned employee
+          await pushNotificationService.notifyTaskCreated(
+            task,
+            employee,
+            user,
+            project
+          );
+
+          // Notify super admins
+          await pushNotificationService.notifySuperAdmins(
+            task,
+            project,
+            "TASK_CREATED",
+            {
+              assigned_to: employee.name,
+              created_by: user?.username || "System",
+              priority: task.priority,
+            }
+          );
+
+          console.log(`🔔 Push notifications sent for task creation: ${task.id}`);
+        } catch (pushErr) {
+          console.error("❌ Failed to send push notifications:", pushErr?.message || pushErr);
+        }
+      })();
+      // --- end push notifications ---
 
       return task;
     } catch (err) {
@@ -391,6 +424,69 @@ const taskService = {
           console.log(`📨 Reassignment email sent to ${newEmployee.email}`);
         } catch (mailErr) {
           console.error("❌ Failed to send reassignment email:", mailErr?.message || mailErr);
+        }
+      })();
+    }
+
+    // --- Send push notifications for status change ---
+    if (data.status && data.status !== oldStatus) {
+      (async () => {
+        try {
+          const assignee = await Employee.findByPk(task.assigned_to);
+          const project = await Project.findByPk(task.project_id);
+
+          if (assignee && project) {
+            // Notify the assignee about status change
+            await pushNotificationService.notifyTaskStatusUpdated(
+              task,
+              assignee,
+              user,
+              project,
+              oldStatus,
+              data.status
+            );
+
+            // Notify super admins about status change
+            await pushNotificationService.notifySuperAdmins(
+              task,
+              project,
+              "TASK_STATUS_UPDATED",
+              {
+                old_status: oldStatus,
+                new_status: data.status,
+                updated_by: user?.username || "System",
+                assignee: assignee.name,
+              }
+            );
+
+            console.log(`🔔 Push notifications sent for status update: ${task.id}`);
+          }
+        } catch (pushErr) {
+          console.error("❌ Failed to send status update push notifications:", pushErr?.message || pushErr);
+        }
+      })();
+    }
+
+    // --- Send push notifications for reassignment ---
+    if (data.assigned_to && data.assigned_to !== oldAssignedTo) {
+      (async () => {
+        try {
+          const newEmployee = await Employee.findByPk(data.assigned_to);
+          const project = await Project.findByPk(task.project_id);
+
+          if (newEmployee && project) {
+            // Notify new assignee
+            await pushNotificationService.notifyTaskCreated(
+              task,
+              newEmployee,
+              user,
+              project
+            );
+
+            console.log(`🔔 Push notification sent for task reassignment: ${task.id}`);
+          }
+        } catch (pushErr) {
+          console.error("❌ Failed to send reassignment push notification:", pushErr?.message || pushErr);
         }
       })();
     }
