@@ -4,9 +4,7 @@ import parseZodSchema from "../../../utils/zodPharser.js";
 import { createAttendanceSchema, updateAttendanceSchema } from "../dto/attendance.dto.js";
 
 const attendanceController = {
-  /**
-   * Create / Check-in / Check-out Attendance
-   */
+  
   async create(req, res) {
     try {
       // validate input and normalize
@@ -89,9 +87,6 @@ const attendanceController = {
     }
   },
 
-    /**
-   * Get today's attendance for logged-in employee
-   */
   async getToday(req, res) {
     try {
       const employeeEmail = req.user?.email || null;
