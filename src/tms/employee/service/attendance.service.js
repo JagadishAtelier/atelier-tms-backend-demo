@@ -2,12 +2,14 @@
 import { Op, UniqueConstraintError } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import Attendance from '../models/attendance.model.js';
+import User from '../../../user/models/user.model.js';
 import Employee from '../models/employee.model.js';
 import Task from '../../task/models/task.models.js';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import timezone from 'dayjs/plugin/timezone.js';
 import '../models/index.js'; // ensure model associations/load
+import nodemailer from 'nodemailer';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -77,6 +79,62 @@ function findLastOpenIndex(checkTimes = []) {
     }
     return -1;
 }
+
+/**
+ * Helper: create transporter from env
+ */
+function createTransporter() {
+    // You may already have a transporter module in your project — swap this if needed.
+    const host = process.env.SMTP_HOST;
+    const port = process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : undefined;
+    const user = process.env.SMTP_USER;
+    const pass = process.env.SMTP_PASS;
+    const secure = process.env.SMTP_SECURE === 'true' || (port === 465);
+
+    if (!host || !user || !pass) {
+        console.warn('SMTP config incomplete: mailer will likely fail (SMTP_HOST/SMTP_USER/SMTP_PASS).');
+    }
+
+    return nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: user && pass ? { user, pass } : undefined,
+    });
+}
+
+const VERIFIED_SENDER = process.env.VERIFIED_SENDER || process.env.SMTP_FROM || 'atelierhub.official@gmail.com';
+
+/**
+ * Helper: resolve super admin emails
+ * Strategy:
+ *  - First try Employee table: role === 'super_admin' OR is_super_admin === true
+ *  - Then fallback to env SUPER_ADMIN_EMAILS (comma separated)
+ */
+async function getSuperAdminEmails() {
+    try {
+        const admins = await User.findAll({
+            where: {
+                [Op.or]: [
+                    { role: 'super_admin' },
+                ],
+            },
+            attributes: ['email'],
+        });
+        const emails = admins.map((a) => a.email).filter(Boolean);
+        if (emails.length) return emails;
+    } catch (err) {
+        console.error('Failed to query super admins from DB:', err?.message || err);
+    }
+
+    const envList = process.env.SUPER_ADMIN_EMAILS;
+    if (envList) {
+        return envList.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+}
+
+const transporter = createTransporter();
 
 const attendanceService = {
     async create(data, user) {
@@ -164,47 +222,45 @@ const attendanceService = {
                 // ---- NEW: If a sign_out action is present, check for today's pending tasks ----
                 const isSignOutAttempt = actions.some((a) => a.type === 'sign_out');
 
-if (isSignOutAttempt) {
-    const dateStr = existing.date; // YYYY-MM-DD
+                if (isSignOutAttempt) {
+                    const dateStr = existing.date; // YYYY-MM-DD
 
-    const pendingTask = await Task.findOne({
-        attributes: ['id', 'title'], // 👈 include what you need
-        where: {
-            assigned_to: existing.employee_id,
-            [Op.and]: [
-                // DATE(due_date_and_time) = today
-                Attendance.sequelize.where(
-                    Attendance.sequelize.fn(
-                        'DATE',
-                        Attendance.sequelize.col('due_date_and_time')
-                    ),
-                    dateStr
-                ),
-                // notes is NULL or empty
-                {
-                    [Op.or]: [
-                        { notes: { [Op.is]: null } },
-                        { notes: '' },
-                    ],
-                },
-            ],
-        },
-        transaction: updateTransaction,
-    });
+                    const pendingTask = await Task.findOne({
+                        attributes: ['id', 'title'], // 👈 include what you need
+                        where: {
+                            assigned_to: existing.employee_id,
+                            [Op.and]: [
+                                // DATE(due_date_and_time) = today
+                                Attendance.sequelize.where(
+                                    Attendance.sequelize.fn(
+                                        'DATE',
+                                        Attendance.sequelize.col('due_date_and_time')
+                                    ),
+                                    dateStr
+                                ),
+                                // notes is NULL or empty
+                                {
+                                    [Op.or]: [
+                                        { notes: { [Op.is]: null } },
+                                        { notes: '' },
+                                    ],
+                                },
+                            ],
+                        },
+                        transaction: updateTransaction,
+                    });
 
-    if (pendingTask) {
-        // Attach task id to error
-        const err = new Error(
-            `Your task due today is not completed. Pending Task ID: ${pendingTask.id}`
-        );
-        err.code = 'PENDING_TASK';
-        err.taskId = pendingTask.id;
-        err.taskTitle = pendingTask.title;
-        throw err;
-    }
-}
-
-
+                    if (pendingTask) {
+                        // Attach task id to error
+                        const err = new Error(
+                            `Your task due today is not completed. Pending Task ID: ${pendingTask.id}`
+                        );
+                        err.code = 'PENDING_TASK';
+                        err.taskId = pendingTask.id;
+                        err.taskTitle = pendingTask.title;
+                        throw err;
+                    }
+                }
 
                 // ---- end new check ----
 
@@ -312,8 +368,72 @@ if (isSignOutAttempt) {
                 if (updateTransaction) await updateTransaction.commit();
 
                 const fresh = await Attendance.findByPk(existing.id, {
-                    include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone'] }],
+                    include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone', 'position', 'department'] }],
                 });
+
+                // --- Send sign-out email to super admins (non-blocking) ---
+                // Trigger only if the update included a sign_out (explicitSignOut or existing.sign_out now present)
+                const signOutHappened = explicitSignOut || (updatePayload.sign_out && updatePayload.sign_out !== null);
+                if (signOutHappened) {
+                    (async () => {
+                        try {
+                            const superAdminEmails = await getSuperAdminEmails();
+                            if (!superAdminEmails.length) {
+                                console.warn('No super-admin emails configured/found. Skipping sign-out report email.');
+                                return;
+                            }
+
+                            // build HTML report
+                            const employeeInfo = fresh.employee || emp;
+                            const clientUrl = process.env.CLIENT_URL || '';
+                            const rowsHtml = (Array.isArray(deduped) ? deduped : []).map((r) => {
+                                const ci = r.check_in || '-';
+                                const co = r.check_out || '-';
+                                return `<tr><td style="padding:6px;border:1px solid #ddd">${ci}</td><td style="padding:6px;border:1px solid #ddd">${co}</td></tr>`;
+                            }).join('');
+
+                            const html = `
+                                <div style="font-family: Arial, Helvetica, sans-serif; max-width:700px;">
+                                  <h3>Attendance Sign-out Report</h3>
+                                  <p><strong>Employee:</strong> ${employeeInfo.name || ''} (${employeeInfo.email || ''})</p>
+                                  <p><strong>Date:</strong> ${existing.date}</p>
+                                  <p>
+                                    <strong>Sign in (first):</strong> ${updatePayload.sign_in || calc.sign_in || '-'}<br/>
+                                    <strong>Sign out (last):</strong> ${updatePayload.sign_out || explicitSignOut || calc.sign_out || '-'}<br/>
+                                    <strong>Duration (hours):</strong> ${calc.duration_hours ?? 0}
+                                  </p>
+
+                                  <h4>Check sessions</h4>
+                                  <table style="border-collapse:collapse;width:100%;max-width:600px">
+                                    <thead>
+                                      <tr>
+                                        <th style="padding:6px;border:1px solid #ddd;text-align:left">Check In</th>
+                                        <th style="padding:6px;border:1px solid #ddd;text-align:left">Check Out</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      ${rowsHtml || `<tr><td style="padding:6px;border:1px solid #ddd" colspan="2">No sessions recorded</td></tr>`}
+                                    </tbody>
+                                  </table>
+
+                                  ${clientUrl ? `<p><a href="${clientUrl}/attendance/${fresh.id}">Open attendance record</a></p>` : ''}
+                                  <p>Regards,<br/>${process.env.APP_NAME || 'Attendance System'}</p>
+                                </div>
+                            `;
+
+                            await transporter.sendMail({
+                                from: `"${process.env.APP_NAME || 'App'}" <${VERIFIED_SENDER}>`,
+                                to: superAdminEmails.join(','),
+                                subject: `Sign-out report: ${employeeInfo.name || employeeInfo.email} — ${existing.date}`,
+                                html,
+                            });
+
+                            console.log(`📨 Attendance sign-out emails sent to ${superAdminEmails.join(',')}`);
+                        } catch (mailErr) {
+                            console.error('❌ Failed to send sign-out email:', mailErr?.message || mailErr);
+                        }
+                    })();
+                }
 
                 return fresh;
             } catch (innerErr) {
