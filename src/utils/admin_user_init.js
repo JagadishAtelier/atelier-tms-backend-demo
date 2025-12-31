@@ -12,8 +12,8 @@ export const initializeSuperAdmin = async () => {
     }
 
     const defaultSuperAdmin = {
-      username: 'Admin',
-      email: 'admin@gmail.com',
+      username: 'Atelier',
+      email: 'atelierhub.official@gmail.com',
       password: await hashPassword('admin@123'), 
       phone: '9876543210',
       role: 'Super Admin',                    

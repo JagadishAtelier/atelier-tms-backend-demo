@@ -374,7 +374,7 @@ const attendanceService = {
                         // Support either a single email string or a list from env / DB
                         const superAdminEmails = Array.isArray(process.env.SUPER_ADMIN_EMAILS)
                             ? process.env.SUPER_ADMIN_EMAILS
-                            : (process.env.SUPER_ADMIN_EMAILS || 'gnanaparthibanm@gmail.com').split(',').map(s => s.trim()).filter(Boolean);
+                            : (process.env.SUPER_ADMIN_EMAILS || 'atelierhub.official@gmail.com').split(',').map(s => s.trim()).filter(Boolean);
 
                         if (!superAdminEmails.length) {
                             console.warn('No super-admin emails configured/found. Skipping sign-out report email.');
