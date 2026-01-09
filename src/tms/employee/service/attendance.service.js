@@ -103,7 +103,7 @@ function createTransporter() {
     });
 }
 
-const VERIFIED_SENDER = process.env.VERIFIED_SENDER || process.env.SMTP_FROM || 'atelierhub.official@gmail.com';
+const VERIFIED_SENDER = process.env.VERIFIED_SENDER || process.env.SMTP_FROM || 'task.ateliermanagement@gmail.com';
 
 /**
  * Helper: resolve super admin emails

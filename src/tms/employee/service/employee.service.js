@@ -32,7 +32,7 @@ transporter.verify((err, success) => {
   }
 });
 
-const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "no-reply@example.com";
+const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "task.ateliermanagement@gmail.com";
 
 const employeeService = {
   /**

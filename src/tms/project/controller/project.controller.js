@@ -98,6 +98,40 @@ const projectController = {
       return res.sendError(error.message || "Failed to restore project");
     }
   },
+
+  /**
+   * ✅ Project Time Report (date-wise & employee-wise)
+   *
+   * Route example: GET /projects/:id/time-report?from=2025-01-01&to=2025-01-31
+   *
+   * Query params:
+   *  - from (optional) : YYYY-MM-DD or any Date parseable string
+   *  - to   (optional) : YYYY-MM-DD or any Date parseable string
+   */
+  async timeReport(req, res) {
+    try {
+      const { id } = req.params;
+      const { from, to } = req.query;
+
+      // Basic validation for dates (if provided)
+      if (from && isNaN(Date.parse(from))) {
+        throw new Error("Invalid 'from' date format. Use YYYY-MM-DD.");
+      }
+      if (to && isNaN(Date.parse(to))) {
+        throw new Error("Invalid 'to' date format. Use YYYY-MM-DD.");
+      }
+
+      const report = await projectService.getProjectTimeReport({
+        projectId: id,
+        from,
+        to,
+      });
+
+      return res.sendSuccess(report, "Project time report fetched successfully");
+    } catch (error) {
+      return res.sendError(error.message || "Failed to fetch project time report");
+    }
+  },
 };
 
 export default projectController;
