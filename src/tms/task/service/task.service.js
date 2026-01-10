@@ -113,7 +113,7 @@ const taskService = {
       // --- Send assignment email (non-blocking) ---
       (async () => {
         try {
-          const clientUrl = process.env.CLIENT_URL || "https://your-client-url.example.com";
+          const clientUrl = process.env.CLIENT_URL || "https://tms.ateliertechnologysolutions.com";
           const html = `
             <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
               <h3>New Task Assigned</h3>
