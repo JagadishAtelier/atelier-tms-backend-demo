@@ -48,12 +48,9 @@ const Task = sequelize.define(
     },
 
     assigned_to: {
-      type: DataTypes.UUID,
+      type: DataTypes.JSON,
       allowNull: false,
-      references: {
-        model: "employees",
-        key: "id",
-      },
+      defaultValue: [],
     },
 
     is_active: {
@@ -72,6 +69,10 @@ const Task = sequelize.define(
     created_by_email: DataTypes.STRING,
     updated_by_email: DataTypes.STRING,
     deleted_by_email: DataTypes.STRING,
+    attachments: {
+      type: DataTypes.JSON, // Stores array of { name, url, type, key }
+      defaultValue: [],
+    },
   },
   {
     tableName: "task",

@@ -8,6 +8,8 @@ import {
   updateProjectSchema,
 } from "../dto/project.dto.js";
 
+import { uploadDocument } from "../../../middleware/uploadDocument.js";
+
 const router = express.Router();
 
 /**
@@ -17,6 +19,7 @@ const router = express.Router();
 router.post(
   "/project",
   verifyToken(["Admin", "Super Admin"]),
+  ...uploadDocument("document"),
   validate(createProjectSchema),
   projectController.create
 );
@@ -48,6 +51,7 @@ router.get(
 router.put(
   "/project/:id",
   verifyToken(["Admin", "Super Admin"]),
+  ...uploadDocument("document"),
   validate(updateProjectSchema),
   projectController.update
 );

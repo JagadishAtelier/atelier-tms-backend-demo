@@ -17,6 +17,16 @@ const projectController = {
         req.body
       );
 
+      // Handle attachment (Create)
+      if (req.file) {
+        projectData.attachments = [{
+          name: req.file.originalname,
+          url: req.file.location,
+          type: req.file.mimetype,
+          key: req.file.key
+        }];
+      }
+
       // Add audit info
       projectData.created_by = req.user?.id;
       projectData.created_by_name = req.user?.username;
@@ -61,6 +71,24 @@ const projectController = {
     try {
       const { id } = req.params;
       const data = await parseZodSchema(updateProjectSchema, req.body);
+
+      // Handle attachment (Update - Append)
+      if (req.file) {
+        // We need existing project to append (or we can just push if we want)
+        // Ideally we should let service handle this, but here we can prepare the data
+        const existingProject = await projectService.getById(id);
+        const existingAttachments = existingProject.attachments || [];
+
+        data.attachments = [
+          ...existingAttachments,
+          {
+            name: req.file.originalname,
+            url: req.file.location,
+            type: req.file.mimetype,
+            key: req.file.key
+          }
+        ];
+      }
 
       data.updated_by = req.user?.id;
       data.updated_by_name = req.user?.username;

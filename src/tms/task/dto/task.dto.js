@@ -55,7 +55,7 @@ export const createTaskSchema = z.object({
   timetaken: timeHHMMSS.optional(),
 
   // total_hours stored as decimal hours (e.g. 1.5 = 1 hour 30 minutes)
-  total_hours: z
+  total_hours: z.coerce
     .number({ invalid_type_error: "total_hours must be a number" })
     .nonnegative()
     .optional()
@@ -66,10 +66,14 @@ export const createTaskSchema = z.object({
     .uuid("Invalid project ID"),
 
   assigned_to: z
-    .string({ required_error: "Assigned employee is required" })
-    .uuid("Invalid employee ID"),
+    .preprocess((val) => {
+      if (typeof val === "string") {
+        try { return JSON.parse(val); } catch (e) { return []; }
+      }
+      return val;
+    }, z.array(z.string().uuid("Invalid employee ID")).min(1, "At least one assignee is required")),
 
-  is_active: z.boolean().optional().default(true),
+  is_active: z.coerce.boolean().optional().default(true),
 
   created_by: z.string().uuid().optional(),
   created_by_name: z.string().optional(),
@@ -115,7 +119,14 @@ export const updateTaskSchema = z.object({
 
   project_id: z.string().uuid("Invalid project ID").optional(),
 
-  assigned_to: z.string().uuid("Invalid employee ID").optional(),
+  assigned_to: z
+    .preprocess((val) => {
+      if (typeof val === "string") {
+        try { return JSON.parse(val); } catch (e) { return []; }
+      }
+      return val;
+    }, z.array(z.string().uuid("Invalid employee ID")).optional())
+    .optional(),
 
   is_active: z.boolean().optional(),
 

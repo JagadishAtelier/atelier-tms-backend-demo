@@ -55,6 +55,19 @@ export const createProjectSchema = z.object({
   created_by: z.string().uuid().optional(),
   created_by_name: z.string().optional(),
   created_by_email: z.string().email().optional(),
+
+  team_members: z
+    .preprocess((val) => {
+      if (typeof val === "string") {
+        try {
+          return JSON.parse(val);
+        } catch (e) {
+          return [];
+        }
+      }
+      return val;
+    }, z.array(z.string()).optional())
+    .optional(),
 });
 
 // ===============================
@@ -97,4 +110,17 @@ export const updateProjectSchema = z.object({
   updated_by: z.string().uuid().optional(),
   updated_by_name: z.string().optional(),
   updated_by_email: z.string().email().optional(),
+
+  team_members: z
+    .preprocess((val) => {
+      if (typeof val === "string") {
+        try {
+          return JSON.parse(val);
+        } catch (e) {
+          return [];
+        }
+      }
+      return val;
+    }, z.array(z.string()).optional())
+    .optional(),
 });

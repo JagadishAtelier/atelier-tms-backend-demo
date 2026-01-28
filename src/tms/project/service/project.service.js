@@ -1,14 +1,15 @@
-// src/services/project.service.js
 import { Op } from "sequelize";
 import { v4 as uuidv4 } from "uuid";
 import Project from "../models/project.models.js";
 import Employee from "../../employee/models/employee.model.js";
+import Task from "../../task/models/task.models.js";
 
 const projectService = {
   /**
    * Create Project
    */
   async create(data, user) {
+    // ... (unchanged)
     try {
       const required = ["name", "project_lead"];
       for (const f of required) {
@@ -67,12 +68,18 @@ const projectService = {
       limit: Number(limit),
       offset,
       order: [[sort_by, sort_order]],
+      distinct: true, // Important for correct count with includes
       include: [
         {
           model: Employee,
           as: "lead",
           attributes: ["id", "name", "email"],
         },
+        {
+          model: Task,
+          as: "tasks",
+          attributes: ["id", "status"], // Optimize payload
+        }
       ],
     });
 

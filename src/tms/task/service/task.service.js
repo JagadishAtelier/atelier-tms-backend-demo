@@ -1,4 +1,5 @@
 import { Op, fn, col } from "sequelize";
+import { sequelize } from "../../../db/index.js";
 import { v4 as uuidv4 } from "uuid";
 import Task from "../models/task.models.js";
 import Project from "../../project/models/project.models.js";
@@ -88,16 +89,17 @@ const taskService = {
       const project = await Project.findByPk(data.project_id);
       if (!project) throw new Error("Invalid project");
 
-      const employee = await Employee.findByPk(data.assigned_to);
-      if (!employee) throw new Error("Invalid employee");
+      // Handle Multiple Assignees
+      const allowedIds = Array.isArray(data.assigned_to) ? data.assigned_to : [data.assigned_to];
 
-      const employeeEmail = employee.email;
-      if (!employeeEmail) throw new Error("Employee email not found");
+      const employees = await Employee.findAll({ where: { id: allowedIds } });
+      if (employees.length === 0) throw new Error("Invalid assignees");
 
       // Force status to "Not Started" on create
       const payload = {
         id: uuidv4(),
         ...data,
+        assigned_to: allowedIds,
         status: "Not Started",
         total_hours: 0,
         created_by: user?.id || null,
@@ -114,32 +116,39 @@ const taskService = {
       (async () => {
         try {
           const clientUrl = process.env.CLIENT_URL || "https://your-client-url.example.com";
-          const html = `
-            <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
-              <h3>New Task Assigned</h3>
-              <p>Hi ${employee.name || ""},</p>
-              <p>A new task has been assigned to you:</p>
-              <ul>
-                <li><strong>Title:</strong> ${task.title}</li>
-                <li><strong>Project:</strong> ${project.name}</li>
-                <li><strong>Priority:</strong> ${task.priority || "N/A"}</li>
-                <li><strong>Due:</strong> ${task.due_date_and_time || "Not set"}</li>
-              </ul>
-              <p><a href="${clientUrl}/projects/${project.id}/tasks/${task.id}">Open Task</a></p>
-              <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
-            </div>
-          `;
 
-          await transporter.sendMail({
-            from: `"${process.env.APP_NAME || "App"}" <${VERIFIED_SENDER}>`,
-            to: employeeEmail,
-            subject: `New Task Assigned: ${task.title}`,
-            html,
-          });
+          await Promise.all(employees.map(async (employee) => {
+            if (!employee.email) return;
+            const html = `
+               <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
+                 <h3>New Task Assigned</h3>
+                 <p>Hi ${employee.name || ""},</p>
+                 <p>A new task has been assigned to you (and others):</p>
+                 <ul>
+                   <li><strong>Title:</strong> ${task.title}</li>
+                   <li><strong>Project:</strong> ${project.name}</li>
+                   <li><strong>Priority:</strong> ${task.priority || "N/A"}</li>
+                   <li><strong>Due:</strong> ${task.due_date_and_time || "Not set"}</li>
+                 </ul>
+                 <p><a href="${clientUrl}/projects/${project.id}/tasks/${task.id}">Open Task</a></p>
+                 <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
+               </div>
+             `;
 
-          console.log(`📨 Task assignment email sent to ${employeeEmail}`);
+            try {
+              await transporter.sendMail({
+                from: `"${process.env.APP_NAME || "App"}" <${VERIFIED_SENDER}>`,
+                to: employee.email,
+                subject: `New Task Assigned: ${task.title}`,
+                html,
+              });
+              console.log(`📨 Task assignment email sent to ${employee.email}`);
+            } catch (e) {
+              console.error(`Failed to email ${employee.email}`, e);
+            }
+          }));
         } catch (mailErr) {
-          console.error("❌ Failed to send task assignment email:", mailErr?.message || mailErr);
+          console.error("❌ Failed to send task assignment emails:", mailErr?.message || mailErr);
         }
       })();
       // --- end send email ---
@@ -147,13 +156,10 @@ const taskService = {
       // --- Send push notifications (non-blocking) ---
       (async () => {
         try {
-          // Notify assigned employee
-          await pushNotificationService.notifyTaskCreated(
-            task,
-            employee,
-            user,
-            project
-          );
+          // Notify assigned employees
+          await Promise.all(employees.map(emp =>
+            pushNotificationService.notifyTaskCreated(task, emp, user, project)
+          ));
 
           // Notify super admins
           await pushNotificationService.notifySuperAdmins(
@@ -161,7 +167,7 @@ const taskService = {
             project,
             "TASK_CREATED",
             {
-              assigned_to: employee.name,
+              assigned_to: employees.map(e => e.name).join(", "),
               created_by: user?.username || "System",
               priority: task.priority,
             }
@@ -204,7 +210,15 @@ const taskService = {
     if (status) where.status = status;
     if (priority) where.priority = priority;
     if (project_id) where.project_id = project_id;
-    if (assigned_to) where.assigned_to = assigned_to;
+    if (assigned_to) {
+      // Filter JSON array by UUID
+      where[Op.and] = [
+        sequelize.where(
+          sequelize.cast(col("assigned_to"), "text"),
+          { [Op.like]: `%${assigned_to}%` }
+        )
+      ];
+    }
 
     if (search) {
       where[Op.or] = [
@@ -226,11 +240,7 @@ const taskService = {
           as: "project",
           attributes: ["id", "name", "status", "timetaken"],
         },
-        {
-          model: Employee,
-          as: "assignee",
-          attributes: ["id", "name", "email"],
-        },
+        // Assignee include REMOVED (Multi-assignee)
       ],
     });
 
@@ -253,11 +263,6 @@ const taskService = {
           as: "project",
           attributes: ["id", "name", "status", "timetaken"],
         },
-        {
-          model: Employee,
-          as: "assignee",
-          attributes: ["id", "name", "email"],
-        },
       ],
     });
 
@@ -276,7 +281,9 @@ const taskService = {
     if (!task) throw new Error("Task not found");
 
     const oldProjectId = task.project_id;
-    const oldAssignedTo = task.assigned_to;
+    // Handle array or old string
+    let oldAssignedTo = Array.isArray(task.assigned_to) ? task.assigned_to :
+      (task.assigned_to ? [task.assigned_to] : []);
     const oldStatus = task.status;
 
     if (data.project_id && data.project_id !== task.project_id) {
@@ -284,26 +291,28 @@ const taskService = {
       if (!project) throw new Error("Invalid project");
     }
 
-    if (data.assigned_to && data.assigned_to !== task.assigned_to) {
-      const employee = await Employee.findByPk(data.assigned_to);
-      if (!employee) throw new Error("Invalid employee");
+    let newAssigneeIds = oldAssignedTo;
+    if (data.assigned_to) {
+      newAssigneeIds = Array.isArray(data.assigned_to) ? data.assigned_to : [data.assigned_to];
+      const existingEmps = await Employee.findAll({ where: { id: newAssigneeIds }, attributes: ['id'] });
+      if (existingEmps.length === 0 && newAssigneeIds.length > 0) throw new Error("Invalid assignees");
     }
 
     // Update main task fields
     await task.update({
       ...data,
+      assigned_to: newAssigneeIds,
       updated_by: user?.id || null,
       updated_by_name: user?.username || null,
       updated_by_email: user?.email || null,
     });
 
-    // Handle status transitions
+    // Handle status transitions (Timings)
     const newStatus = data.status ?? task.status;
 
-    // 1) If status changed to "In Progress" (and previously wasn't in progress) -> create start timing
+    // 1) If status changed to "In Progress"
     if (newStatus === "In Progress" && oldStatus !== "In Progress") {
       try {
-        // avoid creating duplicate open timing for this task
         const openTiming = await Tasktiming.findOne({
           where: { task_id: id, end_time: null, is_active: true },
         });
@@ -319,15 +328,13 @@ const taskService = {
             is_active: true,
           });
           console.log(`⏱️ Created tasktiming start for task ${id} at ${start_time} (IST)`);
-        } else {
-          console.log(`⚠️ Open timing already exists for task ${id}, skipping create`);
         }
       } catch (err) {
         console.error("❌ Failed to create tasktiming start:", err.message || err);
       }
     }
 
-    // 2) If previously "In Progress" and now changed to something else -> close open timing
+    // 2) If previously "In Progress" and changed
     if (oldStatus === "In Progress" && newStatus !== "In Progress") {
       try {
         const openTiming = await Tasktiming.findOne({
@@ -337,31 +344,26 @@ const taskService = {
 
         if (openTiming) {
           const end_time = getCurrentISTTimeString();
-          // compute duration in hours
           const startDate = parseTimeStrToISTDate(openTiming.start_time);
           const endDate = parseTimeStrToISTDate(end_time);
 
           let diffMs = endDate - startDate;
-          // if negative (crossed midnight), add 24h
           if (diffMs < 0) diffMs += 24 * 3600 * 1000;
 
-          const duration_hours = Math.round((diffMs / (1000 * 3600)) * 1000) / 1000; // 3dp
+          const duration_hours = Math.round((diffMs / (1000 * 3600)) * 1000) / 1000;
 
           await openTiming.update({
             end_time,
             duration_hours,
           });
-
-          console.log(`⏱️ Closed tasktiming ${openTiming.id} for task ${id} - duration ${duration_hours}h`);
-        } else {
-          console.warn(`⚠️ No open timing found to close for task ${id}`);
+          console.log(`⏱️ Closed tasktiming ${openTiming.id} for task ${id}`);
         }
       } catch (err) {
         console.error("❌ Failed to close tasktiming:", err.message || err);
       }
     }
 
-    // Recalculate task.total_hours from tasktimings
+    // Recalculate task.total_hours
     try {
       const timings = await Tasktiming.findAll({
         where: { task_id: id, is_active: true },
@@ -370,15 +372,10 @@ const taskService = {
       });
 
       const total = timings.reduce((sum, t) => sum + (Number(t.duration_hours) || 0), 0);
-
-      // update task.total_hours and timetaken (HH:MM:SS)
       const timetakenStr = hoursFloatToHHMMSS(total);
-      await task.update({
-        total_hours: total,
-        timetaken: timetakenStr,
-      });
 
-      // If project changed or oldProject needs update, recalc project timetaken
+      await task.update({ total_hours: total, timetaken: timetakenStr });
+
       await updateProjectTimeTaken(oldProjectId);
       if (data.project_id && data.project_id !== oldProjectId) {
         await updateProjectTimeTaken(data.project_id);
@@ -387,107 +384,56 @@ const taskService = {
       console.error("❌ Failed to recalc task total_hours:", err.message || err);
     }
 
-    // If assignee changed, send notification to the new assignee
-    if (data.assigned_to && data.assigned_to !== oldAssignedTo) {
-      (async () => {
-        try {
-          const newEmployee = await Employee.findByPk(data.assigned_to);
-          const project = await Project.findByPk(task.project_id);
-          const clientUrl = process.env.CLIENT_URL || "https://your-client-url.example.com";
+    // --- Notifications ---
 
-          if (!newEmployee?.email) {
-            console.warn("No email for new assignee");
-            return;
-          }
+    // 1. Reassignments (Newly Added)
+    if (data.assigned_to) {
+      const addedIds = newAssigneeIds.filter(id => !oldAssignedTo.includes(id));
+      if (addedIds.length > 0) {
+        (async () => {
+          try {
+            const addedEmployees = await Employee.findAll({ where: { id: addedIds } });
+            const project = await Project.findByPk(task.project_id);
+            const clientUrl = process.env.CLIENT_URL || "https://your-client-url.example.com";
 
-          const html = `
-            <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
-              <h3>Task Re-assigned to You</h3>
-              <p>Hi ${newEmployee.name || ""},</p>
-              <p>The following task has been assigned to you:</p>
-              <ul>
-                <li><strong>Title:</strong> ${task.title}</li>
-                <li><strong>Project:</strong> ${project?.name || "N/A"}</li>
-              </ul>
-              <p><a href="${clientUrl}/projects/${project?.id}/tasks/${task.id}">Open Task</a></p>
-              <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
-            </div>
-          `;
-
-          await transporter.sendMail({
-            from: `"${process.env.APP_NAME || "App"}" <${VERIFIED_SENDER}>`,
-            to: newEmployee.email,
-            subject: `Task Assigned: ${task.title}`,
-            html,
-          });
-
-          console.log(`📨 Reassignment email sent to ${newEmployee.email}`);
-        } catch (mailErr) {
-          console.error("❌ Failed to send reassignment email:", mailErr?.message || mailErr);
-        }
-      })();
+            await Promise.all(addedEmployees.map(async (emp) => {
+              if (emp.email) {
+                // Send Email
+                try {
+                  await transporter.sendMail({
+                    from: `"${process.env.APP_NAME || "App"}" <${VERIFIED_SENDER}>`,
+                    to: emp.email,
+                    subject: `Task Assigned: ${task.title}`,
+                    html: `<p>You have been assigned to task: ${task.title}</p>`,
+                  });
+                } catch (e) { }
+              }
+              // Send Push (Assign Notification)
+              try {
+                await pushNotificationService.notifyTaskCreated(task, emp, user, project);
+              } catch (e) { }
+            }));
+          } catch (e) { console.error(e); }
+        })();
+      }
     }
 
-    // --- Send push notifications for status change ---
+    // 2. Status Update (Notify All)
     if (data.status && data.status !== oldStatus) {
       (async () => {
         try {
-          const assignee = await Employee.findByPk(task.assigned_to);
+          const emps = await Employee.findAll({ where: { id: newAssigneeIds } });
           const project = await Project.findByPk(task.project_id);
 
-          if (assignee && project) {
-            // Notify the assignee about status change
-            await pushNotificationService.notifyTaskStatusUpdated(
-              task,
-              assignee,
-              user,
-              project,
-              oldStatus,
-              data.status
-            );
+          await Promise.all(emps.map(e =>
+            pushNotificationService.notifyTaskStatusUpdated(task, e, user, project, oldStatus, data.status)
+          ));
 
-            // Notify super admins about status change
-            await pushNotificationService.notifySuperAdmins(
-              task,
-              project,
-              "TASK_STATUS_UPDATED",
-              {
-                old_status: oldStatus,
-                new_status: data.status,
-                updated_by: user?.username || "System",
-                assignee: assignee.name,
-              }
-            );
-
-            console.log(`🔔 Push notifications sent for status update: ${task.id}`);
-          }
-        } catch (pushErr) {
-          console.error("❌ Failed to send status update push notifications:", pushErr?.message || pushErr);
-        }
-      })();
-    }
-
-    // --- Send push notifications for reassignment ---
-    if (data.assigned_to && data.assigned_to !== oldAssignedTo) {
-      (async () => {
-        try {
-          const newEmployee = await Employee.findByPk(data.assigned_to);
-          const project = await Project.findByPk(task.project_id);
-
-          if (newEmployee && project) {
-            // Notify new assignee
-            await pushNotificationService.notifyTaskCreated(
-              task,
-              newEmployee,
-              user,
-              project
-            );
-
-            console.log(`🔔 Push notification sent for task reassignment: ${task.id}`);
-          }
-        } catch (pushErr) {
-          console.error("❌ Failed to send reassignment push notification:", pushErr?.message || pushErr);
-        }
+          await pushNotificationService.notifySuperAdmins(task, project, "TASK_STATUS_UPDATED", {
+            old_status: oldStatus, new_status: data.status, updated_by: user?.username,
+            assignee: emps.map(e => e.name).join(", ")
+          });
+        } catch (e) { console.error(e); }
       })();
     }
 
@@ -551,6 +497,13 @@ const taskService = {
     return Task.findAll({
       where: { project_id },
       order: [["createdAt", "DESC"]],
+      include: [
+        {
+          model: Project,
+          as: "project",
+          attributes: ["id", "name", "status"],
+        },
+      ],
     });
   },
 
@@ -564,18 +517,16 @@ const taskService = {
     if (!employee) throw new Error("Invalid employee");
     const employee_id = employee.id;
     return Task.findAll({
-      where: { assigned_to: employee_id },
+      where: sequelize.where(
+        sequelize.cast(col("assigned_to"), "text"),
+        { [Op.like]: `%${employee_id}%` }
+      ),
       order: [["createdAt", "DESC"]],
       include: [
         {
           model: Project,
           as: "project",
           attributes: ["id", "name", "status", "timetaken"],
-        },
-        {
-          model: Employee,
-          as: "assignee",
-          attributes: ["id", "name", "email"],
         },
       ],
     });

@@ -16,6 +16,16 @@ const taskController = {
     try {
       const taskData = await parseZodSchema(createTaskSchema, req.body);
 
+      // Handle attachment (Create)
+      if (req.file) {
+        taskData.attachments = [{
+          name: req.file.originalname,
+          url: req.file.location,
+          type: req.file.mimetype,
+          key: req.file.key
+        }];
+      }
+
       // Audit info
       taskData.created_by = req.user?.id;
       taskData.created_by_name = req.user?.username;
@@ -67,6 +77,22 @@ const taskController = {
     try {
       const { id } = req.params;
       const data = await parseZodSchema(updateTaskSchema, req.body);
+
+      // Handle attachment (Update - Append)
+      if (req.file) {
+        const existingTask = await taskService.getById(id);
+        const existingAttachments = existingTask.attachments || [];
+
+        data.attachments = [
+          ...existingAttachments,
+          {
+            name: req.file.originalname,
+            url: req.file.location,
+            type: req.file.mimetype,
+            key: req.file.key
+          }
+        ];
+      }
 
       data.updated_by = req.user?.id;
       data.updated_by_name = req.user?.username;

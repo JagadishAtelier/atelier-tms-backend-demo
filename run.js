@@ -2,7 +2,7 @@
 import app from './src/index.js';
 import dotenv from 'dotenv';
 import os from 'os';
-import {initializeSuperAdmin} from './src/utils/admin_user_init.js'
+import { initializeSuperAdmin } from './src/utils/admin_user_init.js'
 
 // ← Add this import:
 import { sequelize } from './src/db/index.js';
@@ -30,7 +30,7 @@ app.listen(port, host, async () => {
   try {
     // Ensure DB tables/models are all in place
     initializeSuperAdmin();
-    await sequelize.sync();
+    await sequelize.sync({ alter: true });
     // await sequelize.sync({ force: true })
     console.log(`Server is running on http://${host}:${port}`);
   } catch (err) {

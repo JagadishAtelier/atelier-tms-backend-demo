@@ -8,6 +8,8 @@ import {
   updateTaskSchema,
 } from "../dto/task.dto.js";
 
+import { uploadDocument } from "../../../middleware/uploadDocument.js";
+
 const router = express.Router();
 
 /**
@@ -17,6 +19,7 @@ const router = express.Router();
 router.post(
   "/task",
   verifyToken(["Admin", "Super Admin", "Project Lead"]),
+  ...uploadDocument("document"),
   validate(createTaskSchema),
   taskController.create
 );
@@ -48,6 +51,7 @@ router.get(
 router.put(
   "/task/:id",
   verifyToken(["Admin", "Super Admin", "employee"]),
+  ...uploadDocument("document"),
   validate(updateTaskSchema),
   taskController.update
 );
