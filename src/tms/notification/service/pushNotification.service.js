@@ -327,7 +327,7 @@ const pushNotificationService = {
           taskId: task.id,
           projectId: project.id,
           type: "TASK_STATUS_UPDATED",
-          url: `/projects/${project.id}/tasks/${task.id}`,
+          url: `/tasks/${task.id}`,
           oldStatus,
           newStatus,
         },
@@ -433,7 +433,7 @@ const pushNotificationService = {
             taskId: task.id,
             projectId: project.id,
             type,
-            url: `/projects/${project.id}/tasks/${task.id}`,
+            url: `/tasks/${task.id}`,
           },
           actions: [
             {

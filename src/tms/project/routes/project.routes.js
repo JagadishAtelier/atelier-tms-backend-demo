@@ -45,6 +45,19 @@ router.get(
 );
 
 /**
+ * ✅ Get Project Time Report (Date-wise & Employee-wise)
+ * Access: Admin, Super Admin
+ *
+ * Example:
+ * GET /project/:id/time-report?from=2025-01-01&to=2025-01-31
+ */
+router.get(
+  "/project/:id/time-report",
+  verifyToken(["Admin", "Super Admin"]),
+  projectController.timeReport
+);
+
+/**
  * ✅ Update Project
  * Access: Admin, Super Admin
  */

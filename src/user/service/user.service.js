@@ -34,7 +34,7 @@ transporter.verify((err) => {
   }
 });
 
-const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "no-reply@example.com";
+const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "task.ateliermanagement@gmail.com";
 const CLIENT_URL =
   process.env.CLIENT_URL || "https://your-client-app.example.com";
 

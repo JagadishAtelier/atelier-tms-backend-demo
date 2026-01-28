@@ -2,12 +2,14 @@
 import { Op, UniqueConstraintError } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import Attendance from '../models/attendance.model.js';
+import User from '../../../user/models/user.model.js';
 import Employee from '../models/employee.model.js';
 import Task from '../../task/models/task.models.js';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import timezone from 'dayjs/plugin/timezone.js';
 import '../models/index.js'; // ensure model associations/load
+import nodemailer from 'nodemailer';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -78,259 +80,427 @@ function findLastOpenIndex(checkTimes = []) {
     return -1;
 }
 
-const attendanceService = {
-    async create(data, user) {
-        const sequelize = Attendance.sequelize || null;
-        const transaction = sequelize ? await sequelize.transaction() : null;
+/**
+ * Helper: create transporter from env
+ */
+function createTransporter() {
+    // You may already have a transporter module in your project — swap this if needed.
+    const host = process.env.SMTP_HOST;
+    const port = process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : undefined;
+    const user = process.env.SMTP_USER;
+    const pass = process.env.SMTP_PASS;
+    const secure = process.env.SMTP_SECURE === 'true' || (port === 465);
 
-        try {
-            const required = ['employee_id', 'date'];
-            for (const f of required) {
-                if (!data[f]) throw new Error(`${f} is required`);
-            }
-
-            const emp = await Employee.findByPk(data.employee_id, { transaction });
-            if (!emp) throw new Error('Employee not found');
-
-            const where = { employee_id: data.employee_id, date: data.date };
-
-            // findOrCreate to avoid duplicates
-            let existing;
-            try {
-                const defaults = {
-                    id: uuidv4(),
-                    employee_id: data.employee_id,
-                    date: data.date,
-                    check_time: [], // model setter will stringify when needed
-                    duration_hours: 0,
-                    is_active: typeof data.is_active === 'boolean' ? data.is_active : true,
-                    created_by: user?.id || null, // changed to snake_case
-                };
-                const [row] = await Attendance.findOrCreate({
-                    where,
-                    defaults,
-                    transaction,
-                });
-                existing = row;
-            } catch (e) {
-                if (e instanceof UniqueConstraintError) {
-                    if (transaction) {
-                        try {
-                            await transaction.rollback();
-                        } catch (_) { }
-                    }
-                    existing = await Attendance.findOne({ where });
-                    if (!existing) throw e;
-                } else {
-                    throw e;
-                }
-            }
-
-            // use transaction for update stage
-            let updateTransaction = transaction;
-            if (!updateTransaction && sequelize) {
-                updateTransaction = await sequelize.transaction();
-            }
-
-            try {
-                const replaceChecks =
-                    data.replace_check_time === true && Array.isArray(data.check_time) && data.check_time.length > 0;
-
-                // build actions
-                const actions = [];
-                if (data.action) {
-                    const act = String(data.action).toLowerCase();
-                    const t = data.time || nowTimeKolkata();
-                    if (act === 'sign_in') actions.push({ type: 'sign_in', time: t });
-                    else if (act === 'check_in') actions.push({ type: 'in', time: t });
-                    else if (act === 'check_out') actions.push({ type: 'out', time: t });
-                    else if (act === 'sign_out') actions.push({ type: 'sign_out', time: t });
-                }
-                if (data.check_in && !data.check_out) actions.push({ type: 'in', time: data.check_in });
-                else if (data.check_out && !data.check_in) actions.push({ type: 'out', time: data.check_out });
-                else if (data.check_in && data.check_out)
-                    actions.push({ type: 'pair', check_in: data.check_in, check_out: data.check_out });
-
-                if (Array.isArray(data.check_time) && data.check_time.length) {
-                    for (const entry of data.check_time) {
-                        const hasIn = !!entry.check_in;
-                        const hasOut = !!entry.check_out;
-                        if (hasIn && hasOut) actions.push({ type: 'pair', check_in: entry.check_in, check_out: entry.check_out });
-                        else if (hasIn && !hasOut) actions.push({ type: 'in', time: entry.check_in });
-                        else if (!hasIn && hasOut) actions.push({ type: 'out', time: entry.check_out });
-                    }
-                }
-
-                // ---- NEW: If a sign_out action is present, check for today's pending tasks ----
-                const isSignOutAttempt = actions.some((a) => a.type === 'sign_out');
-
-if (isSignOutAttempt) {
-    const dateStr = existing.date; // YYYY-MM-DD
-
-    const pendingTask = await Task.findOne({
-        attributes: ['id', 'title'], // 👈 include what you need
-        where: {
-            assigned_to: existing.employee_id,
-            [Op.and]: [
-                // DATE(due_date_and_time) = today
-                Attendance.sequelize.where(
-                    Attendance.sequelize.fn(
-                        'DATE',
-                        Attendance.sequelize.col('due_date_and_time')
-                    ),
-                    dateStr
-                ),
-                // notes is NULL or empty
-                {
-                    [Op.or]: [
-                        { notes: { [Op.is]: null } },
-                        { notes: '' },
-                    ],
-                },
-            ],
-        },
-        transaction: updateTransaction,
-    });
-
-    if (pendingTask) {
-        // Attach task id to error
-        const err = new Error(
-            `Your task due today is not completed. Pending Task ID: ${pendingTask.id}`
-        );
-        err.code = 'PENDING_TASK';
-        err.taskId = pendingTask.id;
-        err.taskTitle = pendingTask.title;
-        throw err;
+    if (!host || !user || !pass) {
+        console.warn('SMTP config incomplete: mailer will likely fail (SMTP_HOST/SMTP_USER/SMTP_PASS).');
     }
+
+    return nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: user && pass ? { user, pass } : undefined,
+    });
 }
 
+const VERIFIED_SENDER = process.env.VERIFIED_SENDER || process.env.SMTP_FROM || 'task.ateliermanagement@gmail.com';
 
+/**
+ * Helper: resolve super admin emails
+ * Strategy:
+ *  - First try Employee table: role === 'super_admin' OR is_super_admin === true
+ *  - Then fallback to env SUPER_ADMIN_EMAILS (comma separated)
+ */
+async function getSuperAdminEmails() {
+    try {
+        const admins = await User.findAll({
+            where: {
+                [Op.or]: [
+                    { role: 'super_admin' },
+                ],
+            },
+            attributes: ['email'],
+        });
+        const emails = admins.map((a) => a.email).filter(Boolean);
+        if (emails.length) return emails;
+    } catch (err) {
+        console.error('Failed to query super admins from DB:', err?.message || err);
+    }
 
-                // ---- end new check ----
+    const envList = process.env.SUPER_ADMIN_EMAILS;
+    if (envList) {
+        return envList.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+}
 
-                if (actions.length === 0) {
-                    if (updateTransaction) await updateTransaction.commit();
-                    const fresh = await Attendance.findByPk(existing.id, {
-                        include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone'] }],
-                    });
-                    return fresh;
+const transporter = createTransporter();
+
+const attendanceService = {
+    async create(data, user) {
+    const sequelize = Attendance.sequelize || null;
+    const transaction = sequelize ? await sequelize.transaction() : null;
+
+    try {
+        const required = ['employee_id', 'date'];
+        for (const f of required) {
+            if (!data[f]) throw new Error(`${f} is required`);
+        }
+
+        const emp = await Employee.findByPk(data.employee_id, { transaction });
+        if (!emp) throw new Error('Employee not found');
+
+        const where = { employee_id: data.employee_id, date: data.date };
+
+        // findOrCreate to avoid duplicates
+        let existing;
+        try {
+            const defaults = {
+                id: uuidv4(),
+                employee_id: data.employee_id,
+                date: data.date,
+                check_time: [], // model setter will stringify when needed
+                duration_hours: 0,
+                is_active: typeof data.is_active === 'boolean' ? data.is_active : true,
+                created_by: user?.id || null, // changed to snake_case
+            };
+            const [row] = await Attendance.findOrCreate({
+                where,
+                defaults,
+                transaction,
+            });
+            existing = row;
+        } catch (e) {
+            if (e instanceof UniqueConstraintError) {
+                if (transaction) {
+                    try {
+                        await transaction.rollback();
+                    } catch (_) { }
                 }
+                existing = await Attendance.findOne({ where });
+                if (!existing) throw e;
+            } else {
+                throw e;
+            }
+        }
 
-                // existing.check_time is normalized by model getter -> ALWAYS array
-                let existingChecks = replaceChecks ? [] : Array.isArray(existing.check_time) ? [...existing.check_time] : [];
+        // use transaction for update stage
+        let updateTransaction = transaction;
+        if (!updateTransaction && sequelize) {
+            updateTransaction = await sequelize.transaction();
+        }
 
-                let explicitSignIn = null;
-                let explicitSignOut = null;
+        try {
+            const replaceChecks =
+                data.replace_check_time === true && Array.isArray(data.check_time) && data.check_time.length > 0;
 
-                for (const act of actions) {
-                    if (act.type === 'pair') {
-                        const openIdx = findLastOpenIndex(existingChecks);
-                        const hasIn = !!act.check_in;
-                        const hasOut = !!act.check_out;
+            // build actions
+            const actions = [];
+            if (data.action) {
+                const act = String(data.action).toLowerCase();
+                const t = data.time || nowTimeKolkata();
+                if (act === 'sign_in') actions.push({ type: 'sign_in', time: t });
+                else if (act === 'check_in') actions.push({ type: 'in', time: t });
+                else if (act === 'check_out') actions.push({ type: 'out', time: t });
+                else if (act === 'sign_out') actions.push({ type: 'sign_out', time: t });
+            }
+            if (data.check_in && !data.check_out) actions.push({ type: 'in', time: data.check_in });
+            else if (data.check_out && !data.check_in) actions.push({ type: 'out', time: data.check_out });
+            else if (data.check_in && data.check_out)
+                actions.push({ type: 'pair', check_in: data.check_in, check_out: data.check_out });
 
-                        if (openIdx !== -1 && hasOut && !hasIn) {
-                            existingChecks[openIdx].check_out = act.check_out;
-                        } else if (openIdx !== -1 && hasOut && hasIn) {
-                            existingChecks[openIdx].check_out = act.check_out;
-                            try {
-                                const closedIn = parseToDate(existing.date, existingChecks[openIdx].check_in);
-                                const newIn = parseToDate(existing.date, act.check_in);
-                                if (!closedIn || !newIn || newIn.getTime() > closedIn.getTime()) {
-                                    existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
-                                }
-                            } catch (e) {
-                                existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
-                            }
-                        } else {
-                            existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
-                        }
-                    } else if (act.type === 'in') {
-                        const openIdx = findLastOpenIndex(existingChecks);
-                        if (openIdx !== -1) throw new Error('You already checked in. Please check out before checking in again.');
-                        existingChecks.push({ check_in: act.time });
-                    } else if (act.type === 'out') {
-                        let openIdx = findLastOpenIndex(existingChecks);
-                        if (openIdx === -1) {
-                            const hasOrphanSignIn = existing.sign_in && !existing.sign_out;
-                            if (hasOrphanSignIn) {
-                                existingChecks.push({ check_in: existing.sign_in });
-                                openIdx = existingChecks.length - 1;
-                            }
-                        }
-                        if (openIdx === -1) throw new Error('No open check-in found. Please check in before checking out.');
-                        existingChecks[openIdx].check_out = act.time;
-                    } else if (act.type === 'sign_in') {
-                        const openIdx = findLastOpenIndex(existingChecks);
-                        if (openIdx !== -1) {
-                            throw new Error('You already checked in. Please sign out first.');
-                        }
-
-                        // NEW SESSION START
-                        explicitSignIn = act.time;
-                        explicitSignOut = null;
-                        existingChecks.push({ check_in: act.time });
-                    } else if (act.type === 'sign_out') {
-                        if (!existing.sign_in && !explicitSignIn) throw new Error('Cannot sign out without signing in first.');
-                        let openIdx = findLastOpenIndex(existingChecks);
-                        if (openIdx === -1) {
-                            const hasOrphanSignIn = (existing.sign_in || explicitSignIn) && !existing.sign_out;
-                            if (hasOrphanSignIn) {
-                                existingChecks.push({ check_in: existing.sign_in || explicitSignIn });
-                                openIdx = existingChecks.length - 1;
-                            }
-                        }
-                        if (openIdx !== -1) existingChecks[openIdx].check_out = act.time;
-                        explicitSignOut = act.time;
-                    }
+            if (Array.isArray(data.check_time) && data.check_time.length) {
+                for (const entry of data.check_time) {
+                    const hasIn = !!entry.check_in;
+                    const hasOut = !!entry.check_out;
+                    if (hasIn && hasOut) actions.push({ type: 'pair', check_in: entry.check_in, check_out: entry.check_out });
+                    else if (hasIn && !hasOut) actions.push({ type: 'in', time: entry.check_in });
+                    else if (!hasIn && hasOut) actions.push({ type: 'out', time: entry.check_out });
                 }
+            }
 
-                // dedupe
-                const deduped = [];
-                const seen = new Set();
-                for (const e of existingChecks) {
-                    const key = `${e.check_in || ''}__${e.check_out || ''}`;
-                    if (!seen.has(key)) {
-                        deduped.push(e);
-                        seen.add(key);
-                    }
+            // ---- NEW: If a sign_out action is present, check for today's pending tasks ----
+            const isSignOutAttempt = actions.some((a) => a.type === 'sign_out');
+
+            if (isSignOutAttempt) {
+                const dateStr = existing.date; // YYYY-MM-DD
+
+                const pendingTask = await Task.findOne({
+                    attributes: ['id', 'title'],
+                    where: {
+                        assigned_to: existing.employee_id,
+                        [Op.and]: [
+                            Attendance.sequelize.where(
+                                Attendance.sequelize.fn('DATE', Attendance.sequelize.col('due_date_and_time')),
+                                dateStr
+                            ),
+                            {
+                                [Op.or]: [
+                                    { notes: { [Op.is]: null } },
+                                    { notes: '' },
+                                ],
+                            },
+                        ],
+                    },
+                    transaction: updateTransaction,
+                });
+
+                if (pendingTask) {
+                    const err = new Error(
+                        `Your task due today is not completed. Pending Task ID: ${pendingTask.id}`
+                    );
+                    err.code = 'PENDING_TASK';
+                    err.taskId = pendingTask.id;
+                    err.taskTitle = pendingTask.title;
+                    throw err;
                 }
+            }
 
-                const calc = computeDurationAndSigns(deduped, existing.date);
+            // ---- end new check ----
 
-                // pass array to model setter. Model will stringify for LONGTEXT DB.
-                const updatePayload = {
-                    check_time: deduped.length ? deduped : null,
-                    duration_hours: calc.duration_hours,
-                    sign_in: explicitSignIn ?? existing.sign_in ?? null,
-                    sign_out: explicitSignOut ?? null,
-
-                    updated_by: user?.id || null, // changed to snake_case
-                };
-
-                await existing.update(updatePayload, updateTransaction ? { transaction: updateTransaction } : undefined);
-
+            if (actions.length === 0) {
                 if (updateTransaction) await updateTransaction.commit();
-
                 const fresh = await Attendance.findByPk(existing.id, {
                     include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone'] }],
                 });
-
                 return fresh;
-            } catch (innerErr) {
-                if (updateTransaction) {
-                    try {
-                        await updateTransaction.rollback();
-                    } catch (rbErr) {
-                        console.error('rollback failed:', rbErr);
-                    }
-                }
-                throw innerErr;
             }
-        } catch (err) {
-            console.error('❌ Error creating/appending attendance:', err.message);
-            throw err;
+
+            // existing.check_time is normalized by model getter -> ALWAYS array
+            let existingChecks = replaceChecks ? [] : Array.isArray(existing.check_time) ? [...existing.check_time] : [];
+
+            let explicitSignIn = null;
+            let explicitSignOut = null;
+
+            for (const act of actions) {
+                if (act.type === 'pair') {
+                    const openIdx = findLastOpenIndex(existingChecks);
+                    const hasIn = !!act.check_in;
+                    const hasOut = !!act.check_out;
+
+                    if (openIdx !== -1 && hasOut && !hasIn) {
+                        existingChecks[openIdx].check_out = act.check_out;
+                    } else if (openIdx !== -1 && hasOut && hasIn) {
+                        existingChecks[openIdx].check_out = act.check_out;
+                        try {
+                            const closedIn = parseToDate(existing.date, existingChecks[openIdx].check_in);
+                            const newIn = parseToDate(existing.date, act.check_in);
+                            if (!closedIn || !newIn || newIn.getTime() > closedIn.getTime()) {
+                                existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
+                            }
+                        } catch (e) {
+                            existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
+                        }
+                    } else {
+                        existingChecks.push({ check_in: act.check_in, check_out: act.check_out });
+                    }
+                } else if (act.type === 'in') {
+                    const openIdx = findLastOpenIndex(existingChecks);
+                    if (openIdx !== -1) throw new Error('You already checked in. Please check out before checking in again.');
+                    existingChecks.push({ check_in: act.time });
+                } else if (act.type === 'out') {
+                    let openIdx = findLastOpenIndex(existingChecks);
+                    if (openIdx === -1) {
+                        const hasOrphanSignIn = existing.sign_in && !existing.sign_out;
+                        if (hasOrphanSignIn) {
+                            existingChecks.push({ check_in: existing.sign_in });
+                            openIdx = existingChecks.length - 1;
+                        }
+                    }
+                    if (openIdx === -1) throw new Error('No open check-in found. Please check in before checking out.');
+                    existingChecks[openIdx].check_out = act.time;
+                } else if (act.type === 'sign_in') {
+                    const openIdx = findLastOpenIndex(existingChecks);
+                    if (openIdx !== -1) {
+                        throw new Error('You already checked in. Please sign out first.');
+                    }
+
+                    // NEW SESSION START
+                    explicitSignIn = act.time;
+                    explicitSignOut = null;
+                    existingChecks.push({ check_in: act.time });
+                } else if (act.type === 'sign_out') {
+                    if (!existing.sign_in && !explicitSignIn) throw new Error('Cannot sign out without signing in first.');
+                    let openIdx = findLastOpenIndex(existingChecks);
+                    if (openIdx === -1) {
+                        const hasOrphanSignIn = (existing.sign_in || explicitSignIn) && !existing.sign_out;
+                        if (hasOrphanSignIn) {
+                            existingChecks.push({ check_in: existing.sign_in || explicitSignIn });
+                            openIdx = existingChecks.length - 1;
+                        }
+                    }
+                    if (openIdx !== -1) existingChecks[openIdx].check_out = act.time;
+                    explicitSignOut = act.time;
+                }
+            }
+
+            // dedupe
+            const deduped = [];
+            const seen = new Set();
+            for (const e of existingChecks) {
+                const key = `${e.check_in || ''}__${e.check_out || ''}`;
+                if (!seen.has(key)) {
+                    deduped.push(e);
+                    seen.add(key);
+                }
+            }
+
+            const calc = computeDurationAndSigns(deduped, existing.date);
+
+            // pass array to model setter. Model will stringify for LONGTEXT DB.
+            const updatePayload = {
+                check_time: deduped.length ? deduped : null,
+                duration_hours: calc.duration_hours,
+                sign_in: explicitSignIn ?? existing.sign_in ?? null,
+                sign_out: explicitSignOut ?? null,
+
+                updated_by: user?.id || null, // changed to snake_case
+            };
+
+            await existing.update(updatePayload, updateTransaction ? { transaction: updateTransaction } : undefined);
+
+            if (updateTransaction) await updateTransaction.commit();
+
+            const fresh = await Attendance.findByPk(existing.id, {
+                include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'email', 'phone', 'position', 'department'] }],
+            });
+
+            // --- Send sign-out email to super admins (non-blocking) ---
+            // Trigger only if the update included a sign_out (explicitSignOut or updatePayload.sign_out now present)
+            const signOutHappened = explicitSignOut || (updatePayload.sign_out && updatePayload.sign_out !== null);
+            if (signOutHappened) {
+                (async () => {
+                    try {
+                        // Support either a single email string or a list from env / DB
+                        const superAdminEmails = Array.isArray(process.env.SUPER_ADMIN_EMAILS)
+                            ? process.env.SUPER_ADMIN_EMAILS
+                            : (process.env.SUPER_ADMIN_EMAILS || 'atelierhub.official@gmail.com').split(',').map(s => s.trim()).filter(Boolean);
+
+                        if (!superAdminEmails.length) {
+                            console.warn('No super-admin emails configured/found. Skipping sign-out report email.');
+                            return;
+                        }
+
+                        // --- Fetch today's tasks assigned to this employee (outside transaction, use fresh data)
+                        const dateStr = existing.date; // YYYY-MM-DD
+                        const todayTasks = await Task.findAll({
+                            where: {
+                                assigned_to: existing.employee_id,
+                                [Op.and]: [
+                                    Attendance.sequelize.where(
+                                        Attendance.sequelize.fn('DATE', Attendance.sequelize.col('due_date_and_time')),
+                                        dateStr
+                                    ),
+                                ],
+                            },
+                            attributes: [ 'title', 'status', 'total_hours', 'timetaken', 'notes', 'due_date_and_time'],
+                        });
+
+                        // Aggregate totals
+                        const totalTasks = todayTasks.length;
+                        const pendingTasksArr = todayTasks.filter(t => String(t.status).toLowerCase() !== 'completed');
+                        const pendingCount = pendingTasksArr.length;
+                        const sumTotalHours = todayTasks.reduce((s, t) => s + (parseFloat(t.total_hours) || 0), 0);
+
+                        // Build HTML rows for tasks
+                        const tasksRowsHtml = (todayTasks.length ? todayTasks.map(t => {
+                            const due = t.due_date_and_time ? dayjs(t.due_date_and_time).tz(TZ).format('YYYY-MM-DD HH:mm') : '-';
+                            const timetaken = t.timetaken ?? '-';
+                            const totalH = (t.total_hours != null) ? t.total_hours : '-';
+                            const notes = t.notes ? (String(t.notes).length > 100 ? String(t.notes).slice(0, 100) + '...' : String(t.notes)) : '-';
+                            return `<tr>
+                                <td style="padding:6px;border:1px solid #ddd">${t.title}</td>
+                                <td style="padding:6px;border:1px solid #ddd">${t.status || '-'}</td>
+                                <td style="padding:6px;border:1px solid #ddd">${due}</td>
+                                <td style="padding:6px;border:1px solid #ddd">${timetaken}</td
+                                <td style="padding:6px;border:1px solid #ddd">${notes}</td>
+                            </tr>`;
+                        }).join('') : `<tr><td style="padding:6px;border:1px solid #ddd" colspan="7">No tasks for today</td></tr>`) ;
+
+                        // build HTML report
+                        const employeeInfo = fresh.employee || emp;
+                        const clientUrl = process.env.CLIENT_URL || '';
+                        const html = `
+                            <div style="font-family: Arial, Helvetica, sans-serif; max-width:800px;">
+                              <h3>Attendance Sign-out Report</h3>
+                              <p><strong>Employee:</strong> ${employeeInfo.name || ''} (${employeeInfo.email || ''})</p>
+                              <p><strong>Date:</strong> ${existing.date}</p>
+                              <p>
+                                <strong>Sign in (first):</strong> ${updatePayload.sign_in || calc.sign_in || '-'}<br/>
+                                <strong>Sign out (last):</strong> ${updatePayload.sign_out || explicitSignOut || calc.sign_out || '-'}<br/>
+                                <strong>Attendance Duration (hours):</strong> ${calc.duration_hours ?? 0}
+                              </p>
+
+                              <h4>Check sessions</h4>
+                              <table style="border-collapse:collapse;width:100%;max-width:700px;margin-bottom:12px">
+                                <thead>
+                                  <tr>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Check In</th>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Check Out</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  ${(Array.isArray(deduped) && deduped.length) ? deduped.map(r => `<tr><td style="padding:6px;border:1px solid #ddd">${r.check_in || '-'}</td><td style="padding:6px;border:1px solid #ddd">${r.check_out || '-'}</td></tr>`).join('') : `<tr><td style="padding:6px;border:1px solid #ddd" colspan="2">No sessions recorded</td></tr>`}
+                                </tbody>
+                              </table>
+
+                              <h3>Today's Tasks Summary</h3>
+                              <p>
+                                <strong>Total tasks due today:</strong> ${totalTasks} &nbsp; | &nbsp;
+                                <strong>Pending:</strong> ${pendingCount} &nbsp; | &nbsp;
+                                <strong>Sum of total_hours:</strong> ${sumTotalHours}
+                              </p>
+
+                              <table style="border-collapse:collapse;width:100%;max-width:800px;margin-top:8px">
+                                <thead>
+                                  <tr>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Title</th>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Status</th>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Due</th>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Time Taken</th>
+                                    <th style="padding:6px;border:1px solid #ddd;text-align:left">Notes</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  ${tasksRowsHtml}
+                                </tbody>
+                              </table>
+
+                              ${clientUrl ? `<p><a href="${clientUrl}/attendance/${fresh.id}">Open attendance record</a></p>` : ''}
+                              <p>Regards,<br/>${process.env.APP_NAME || 'Attendance System'}</p>
+                            </div>
+                        `;
+
+                        await transporter.sendMail({
+                            from: `"${process.env.APP_NAME || 'App'}" <${VERIFIED_SENDER}>`,
+                            to: superAdminEmails.join(','),
+                            subject: `Sign-out report: ${employeeInfo.name || employeeInfo.email} — ${existing.date}`,
+                            html,
+                        });
+
+                        console.log(`📨 Attendance sign-out emails sent to ${superAdminEmails.join(',')}`);
+                    } catch (mailErr) {
+                        console.error('❌ Failed to send sign-out email:', mailErr?.message || mailErr);
+                    }
+                })();
+            }
+
+            return fresh;
+        } catch (innerErr) {
+            if (updateTransaction) {
+                try {
+                    await updateTransaction.rollback();
+                } catch (rbErr) {
+                    console.error('rollback failed:', rbErr);
+                }
+            }
+            throw innerErr;
         }
-    },
+    } catch (err) {
+        console.error('❌ Error creating/appending attendance:', err.message);
+        throw err;
+    }
+},
 
     /* other methods unchanged but they will now benefit from the model getter */
     async getAll(options = {}) {

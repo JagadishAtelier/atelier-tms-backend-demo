@@ -115,25 +115,22 @@ const taskService = {
       // --- Send assignment email (non-blocking) ---
       (async () => {
         try {
-          const clientUrl = process.env.CLIENT_URL || "https://your-client-url.example.com";
-
-          await Promise.all(employees.map(async (employee) => {
-            if (!employee.email) return;
-            const html = `
-               <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
-                 <h3>New Task Assigned</h3>
-                 <p>Hi ${employee.name || ""},</p>
-                 <p>A new task has been assigned to you (and others):</p>
-                 <ul>
-                   <li><strong>Title:</strong> ${task.title}</li>
-                   <li><strong>Project:</strong> ${project.name}</li>
-                   <li><strong>Priority:</strong> ${task.priority || "N/A"}</li>
-                   <li><strong>Due:</strong> ${task.due_date_and_time || "Not set"}</li>
-                 </ul>
-                 <p><a href="${clientUrl}/projects/${project.id}/tasks/${task.id}">Open Task</a></p>
-                 <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
-               </div>
-             `;
+          const clientUrl = process.env.CLIENT_URL || "https://tms.ateliertechnologysolutions.com";
+          const html = `
+            <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
+              <h3>New Task Assigned</h3>
+              <p>Hi ${employee.name || ""},</p>
+              <p>A new task has been assigned to you:</p>
+              <ul>
+                <li><strong>Title:</strong> ${task.title}</li>
+                <li><strong>Project:</strong> ${project.name}</li>
+                <li><strong>Priority:</strong> ${task.priority || "N/A"}</li>
+                <li><strong>Due:</strong> ${task.due_date_and_time || "Not set"}</li>
+              </ul>
+              <p><a href="${clientUrl}/projects/${project.id}/tasks/${task.id}">Open Task</a></p>
+              <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
+            </div>
+          `;
 
             try {
               await transporter.sendMail({

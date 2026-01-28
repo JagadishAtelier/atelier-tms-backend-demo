@@ -34,6 +34,13 @@ const attendanceController = {
 
   async getAll(req, res) {
     try {
+      const employeeEmail = req.user?.email || null;
+
+      if (!employeeEmail) {
+        return res.sendError("Employee ID not found in token");
+      }
+      
+      
       const result = await attendanceService.getAll(req.query);
       return res.sendSuccess(result, "Attendances fetched successfully");
     } catch (error) {

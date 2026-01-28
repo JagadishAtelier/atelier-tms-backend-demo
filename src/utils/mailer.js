@@ -21,5 +21,5 @@ transporter.verify((err, success) => {
   else console.log("✅ SMTP Ready");
 });
 
-export const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "atelierhub.official@gmail.com";
+export const VERIFIED_SENDER = process.env.VERIFIED_SENDER || "task.ateliermanagement@gmail.com";
 export default transporter;
