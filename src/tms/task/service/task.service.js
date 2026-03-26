@@ -113,41 +113,46 @@ const taskService = {
       await updateProjectTimeTaken(data.project_id);
 
       // --- Send assignment email (non-blocking) ---
-      (async () => {
-        try {
-          const clientUrl = process.env.CLIENT_URL || "https://tms.ateliertechnologysolutions.com";
-          const html = `
-            <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
-              <h3>New Task Assigned</h3>
-              <p>Hi ${employee.name || ""},</p>
-              <p>A new task has been assigned to you:</p>
-              <ul>
-                <li><strong>Title:</strong> ${task.title}</li>
-                <li><strong>Project:</strong> ${project.name}</li>
-                <li><strong>Priority:</strong> ${task.priority || "N/A"}</li>
-                <li><strong>Due:</strong> ${task.due_date_and_time || "Not set"}</li>
-              </ul>
-              <p><a href="${clientUrl}/projects/${project.id}/tasks/${task.id}">Open Task</a></p>
-              <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
-            </div>
-          `;
+// --- Send assignment email (non-blocking) ---
+(async () => {
+  try {
+    const clientUrl = process.env.CLIENT_URL || "https://tms.ateliertechnologysolutions.com";
 
-            try {
-              await transporter.sendMail({
-                from: `"${process.env.APP_NAME || "App"}" <${VERIFIED_SENDER}>`,
-                to: employee.email,
-                subject: `New Task Assigned: ${task.title}`,
-                html,
-              });
-              console.log(`📨 Task assignment email sent to ${employee.email}`);
-            } catch (e) {
-              console.error(`Failed to email ${employee.email}`, e);
-            }
-          }));
-        } catch (mailErr) {
-          console.error("❌ Failed to send task assignment emails:", mailErr?.message || mailErr);
-        }
-      })();
+    await Promise.all(employees.map(async (employee) => {
+      const html = `
+        <div style="font-family: Arial, Helvetica, sans-serif; max-width:600px;">
+          <h3>New Task Assigned</h3>
+          <p>Hi ${employee.name || ""},</p>
+          <p>A new task has been assigned to you:</p>
+          <ul>
+            <li><strong>Title:</strong> ${task.title}</li>
+            <li><strong>Project:</strong> ${project.name}</li>
+            <li><strong>Priority:</strong> ${task.priority || "N/A"}</li>
+            <li><strong>Due:</strong> ${task.due_date_and_time || "Not set"}</li>
+          </ul>
+          <p><a href="${clientUrl}/projects/${project.id}/tasks/${task.id}">Open Task</a></p>
+          <p>Regards,<br/>${process.env.APP_NAME || "Team"}</p>
+        </div>
+      `;
+
+      try {
+        await transporter.sendMail({
+          from: `"${process.env.APP_NAME || "App"}" <${VERIFIED_SENDER}>`,
+          to: employee.email,
+          subject: `New Task Assigned: ${task.title}`,
+          html,
+        });
+
+        console.log(`📨 Task assignment email sent to ${employee.email}`);
+      } catch (e) {
+        console.error(`❌ Failed to email ${employee.email}`, e.message);
+      }
+    }));
+
+  } catch (mailErr) {
+    console.error("❌ Failed to send task assignment emails:", mailErr?.message || mailErr);
+  }
+})();
       // --- end send email ---
 
       // --- Send push notifications (non-blocking) ---

@@ -2,11 +2,8 @@ import { Op } from "sequelize";
 import { v4 as uuidv4 } from "uuid";
 import Project from "../models/project.models.js";
 import Employee from "../../employee/models/employee.model.js";
-<<<<<<< HEAD
 import Task from "../../task/models/task.models.js";
-=======
 import { sequelize } from "../../../db/index.js";
->>>>>>> f66f149eb56447e01915a22bf702f3c054ab4f70
 
 const projectService = {
   async create(data, user) {

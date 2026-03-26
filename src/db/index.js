@@ -12,7 +12,7 @@
 
 import { Sequelize } from "sequelize";
 
-const sequelize = new Sequelize("mysql://u265115582_tms:Taskms99@82.112.229.246/u265115582_tms");
+const sequelize = new Sequelize("mysql://u265115582_mytmsdatabase:Mytmsdatabase1@82.112.229.246/u265115582_MyTMSDataBase");
 // const sequelize = new Sequelize("mysql://u265115582_gms:Parthiban2025@82.112.229.246/u265115582_gms");
 // const sequelize = new Sequelize("mysql://root:root@localhost/gms");
 

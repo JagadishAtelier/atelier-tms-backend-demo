@@ -9,20 +9,20 @@ Task.belongsTo(Project, {
   as: "project",
 });
 
-Task.belongsTo(Employee, {
-  foreignKey: "assigned_to",
-  as: "assignee",
-});
+// Task.belongsTo(Employee, {
+//   foreignKey: "assigned_to",
+//   as: "assignee",
+// });
 
 Project.hasMany(Task, {
   foreignKey: "project_id",
   as: "tasks",
 });
 
-Employee.hasMany(Task, {
-  foreignKey: "assigned_to",
-  as: "tasks",
-});
+// Employee.hasMany(Task, {
+//   foreignKey: "assigned_to",
+//   as: "tasks",
+// });
 
 // Discussion Associations
 Task.hasMany(TaskDiscussion, {
